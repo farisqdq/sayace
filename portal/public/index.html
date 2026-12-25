@@ -59,6 +59,7 @@
       </section>
       <form id="write"><button type="button" id="snap" aria-label="Send a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button><input type="file" id="pick" accept="image/*" hidden><input id="text" placeholder="Ask, or say what to do" autocomplete="off" enterkeyhint="send"><button class="go">Send</button></form>
       <div class="row"><button id="talk" class="go">Talk</button><button id="stop" disabled>Stop the job</button></div>
+      <div class="row" id="stuck" hidden><button id="redo" class="go">Restart Ace</button><button id="wait">Keep waiting</button></div>
       <div class="row" id="clips" hidden><button id="toPc">Paste to PC</button><button id="fromPc">Copy from PC</button></div>
     </div>
     <div id="size" aria-hidden="true"></div>
@@ -72,6 +73,7 @@
   <label class="line"><input type="checkbox" id="saver"> Save data (a slower picture)</label>
   <button id="buzz">Buzz me when Ace needs me</button><p id="buzzNote" class="note" hidden></p>
   <button id="toHome" hidden>Put Ace on my home screen</button>
+  <button id="again" hidden>Restart Ace on the PC</button>
   <button id="forget2" class="bad">Forget this PC</button>
   <button id="done" class="go">Done</button>
 </dialog>

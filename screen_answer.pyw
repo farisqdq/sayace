@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageTk
 
-APP_VERSION = "5.55"  # raise this with every published change
+APP_VERSION = "5.56"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -184,7 +184,20 @@ HOTKEY_IDS = {"ask": ID_ASK, "auto": ID_AUTO, "guide": ID_GUIDE, "talk": ID_TALK
 HOTKEY_LABELS = {"ask": "Answer", "auto": "Co-work", "guide": "Show me", "talk": "Talk", "summon": "Open chat"}
 auto_submit = True  # after auto-clicking the options, also click Submit/Next
 click_delay = 0.5  # seconds to wait between clicks and scrolls during an auto run
-auto_stop = threading.Event()  # set to end an auto run early
+
+
+class StopFlag(threading.Event):
+    """Set to end a run early. For a job that was given up on, because it stood still and did not hear Stop, it stays
+    set for good: should its thread ever wake up again, it does nothing more."""
+    def is_set(self):
+        return given_up() or super().is_set()
+
+
+def given_up():
+    return getattr(threading.current_thread(), "given_up", False)
+
+
+auto_stop = StopFlag()  # set to end an auto run early
 auto_running = False
 box_pos = None  # [x, y] of the answer box after the user dragged it; None = bottom right
 # Who answers the answer hotkey: "auto" (Claude through the Claude Code app's login, and Gemini if
@@ -507,6 +520,16 @@ def log_error(where):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         with open(ERROR_LOG, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION}  {where}\n{traceback.format_exc()}\n")
+    except OSError:
+        pass
+
+
+def log_line(where, words):
+    """Something that went wrong without an exception, in the same file."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION}  {where}\n{words}\n\n")
     except OSError:
         pass
 
@@ -5564,11 +5587,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.55: the phone finds this PC in a second, mends a dropped line by itself, and no longer takes Ace's "
-             "voice for yours. Jobs go on while you use the PC. New things to say: \"snooze for an hour\", \"read my chapter to "
-             "me\", \"make cards from this page\" and then \"quiz me\", \"interview me for a barista job\", and after a job "
-             "\"save that as new invoice\", to have it done again later. Copy and paste between phone and PC, and photograph a "
-             "receipt to put it on your list.")
+WHATS_NEW = ("New in 5.56: Stop always works. A job that hangs is cut off within five seconds, and should Ace itself freeze, it "
+             "restarts on its own. You can restart it too: from the phone under Options, by a right-click on the icon by the clock, "
+             "or by saying \"restart yourself\".")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -9353,6 +9374,16 @@ def role_command(words, said=""):
     return opening
 
 
+RESTART_WORDS = re.compile(r"(?:(?:hey|okay|ok|yo) )?(?:ace )?(?:please |can you |could you )?"
+                           r"(?:(?:restart|reboot|reload)(?: yourself| ace| the ace app)|turn yourself off and on(?: again)?)(?: please)?"
+                           r"|(?:(?:hey|okay|ok|yo) )?ace (?:please )?restart(?: please)?")
+
+
+def wants_restart(said):
+    """"Restart yourself". A bare "restart" has to name Ace: it could as well be the PC, or the song, that is meant."""
+    return bool(RESTART_WORDS.fullmatch(" ".join(re.sub(r"[^a-z ]", " ", said.lower()).split())))
+
+
 def quick_command(said):
     """Simple spoken commands done at once, with no AI in between: volume, music keys, locking the PC,
     opening an app by name, and switching the asking on or off. Returns what to say back, or None when
@@ -9362,6 +9393,9 @@ def quick_command(said):
     words = re.sub(r"^(hey |yo |please |can you |could you |would you |will you |go ahead and |just )+", "", words)
     words = re.sub(r"( please| for me| real quick| right now| now| thanks| thank you| on (my|the|this) (computer|pc|laptop))+$",
                    "", words).strip()
+    if wants_restart(said):
+        threading.Timer(2.0, restart_now, args=("I restarted, because you asked me to.",)).start()
+        return "Restarting. I'll be back in about 20 seconds."
     lesson_other(said)
     used_say(words)
     if QUIZ["on"]:
@@ -10000,6 +10034,7 @@ def tray_items():
         (8, "Notch style (top of the screen)", notch_mode, ("toggle_notch", None)),
         (5, "Check for updates", False, ("check_update", None)),
         (0, None, False, None),
+        (9, "Restart Ace", False, ("restart", None)),
         (6, "Quit", False, ("quit", None)),
     ]
 
@@ -10019,7 +10054,13 @@ def tray_menu(hwnd):
     user32.DestroyMenu(menu)
     for item_id, _, _, event in items:
         if item_id == chosen and event:
-            events.put(event)
+            if event[0] == "restart":  # here, on this thread: the window may be the very thing that hangs
+                threading.Thread(target=restart_now, args=("I restarted, because you asked me to.",), daemon=True).start()
+            elif event[0] == "quit":
+                events.put(event)
+                threading.Timer(6.0, os._exit, args=(0,)).start()  # when the window hangs, it goes all the same
+            else:
+                events.put(event)
 
 
 @WNDPROC
@@ -10137,6 +10178,62 @@ def restart():
     claude_small.close()
     set_wake(False)
     os._exit(0)
+
+
+HANG_GRACE = 300  # seconds after its start in which a window that hangs does not make Ace restart
+BEAT = {"count": 0, "job": 0.0}  # the window's own thread, still going round
+
+
+def stop_now():
+    """End what is running. From any thread, so it also works when the window itself stands still."""
+    global task_allowed
+    task_allowed = False
+    auto_stop.set()
+    task_gate.set()
+
+
+def restart_now(why):
+    """Start a fresh copy and end this one, whatever state it is in. why is what the fresh one says about it."""
+    try:
+        (DATA_DIR / "restarted.txt").write_text(f"{time.time():.0f} {why}", encoding="utf-8")
+    except OSError:
+        pass
+    threading.Timer(4.0, os._exit, args=(0,)).start()  # when even the tidying up stands still
+    restart()
+
+
+def restart_note():
+    """What to say when Ace restarted itself a moment ago, or None."""
+    note = DATA_DIR / "restarted.txt"
+    try:
+        at, _, why = note.read_text(encoding="utf-8").partition(" ")
+        note.unlink()
+        return why if time.time() - float(at) < 300 else None
+    except (OSError, ValueError):
+        return None
+
+
+def window_watch(handle):
+    """Should the window stand still, so that no button or hotkey does anything, Ace restarts itself. What every thread was
+    doing goes into the error log first. Windows has to agree that the window hangs, so an open dialog does not count."""
+    still, last, began = 0, None, time.time()
+    while True:
+        time.sleep(1)
+        try:
+            hangs = BEAT["count"] == last and bool(user32.IsHungAppWindow(ctypes.c_void_p(handle)))
+            still, last = still + 1 if hangs else 0, BEAT["count"]
+            if still == 12:
+                names = {thread.ident: thread.name for thread in threading.enumerate()}
+                log_line("the window stands still", "\n".join(
+                    f"-- {names.get(ident, ident)}\n" + "".join(traceback.format_stack(frame)[-5:])
+                    for ident, frame in sys._current_frames().items())[:12000])
+                portal_tell(t="note", text="Ace on your PC has frozen. It restarts itself in half a minute if it doesn't recover.")
+            if still >= 40 and time.time() - began > HANG_GRACE:  # (not again and again, should it be the start that hangs)
+                portal_tell(t="note", text="Restarting Ace on your PC now.")
+                time.sleep(0.5)
+                restart_now("I froze, so I restarted myself. If I was in the middle of a job, say \"carry on\".")
+        except Exception:
+            log_error("watching the window")
 
 
 def api_error_text(e):
@@ -10626,12 +10723,11 @@ def outside_folder(path):
 
 def run_command(text):
     """Run one PowerShell command the user has just approved. Returns what it printed (cut to a sensible length)."""
-    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", text], capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=90, stdin=subprocess.DEVNULL,
-                          cwd=str(work_folder() or Path(os.environ.get("USERPROFILE") or Path.home())),
-                          creationflags=0x08000000)
-    printed = (done.stdout.strip() + ("\n" + done.stderr.strip() if done.stderr.strip() else "")).strip()
-    return f"exit code {done.returncode}\n" + (printed[:3000] or "(it printed nothing)")
+    code, said, trouble = run_through(["powershell", "-NoProfile", "-NonInteractive", "-Command", text], "",
+                                      str(work_folder() or Path(os.environ.get("USERPROFILE") or Path.home())), None, 90,
+                                      claude_warm.halt)
+    printed = (said.strip() + ("\n" + trouble.strip() if trouble.strip() else "")).strip()
+    return f"exit code {code}\n" + (printed[:3000] or "(it printed nothing)")
 
 
 RUNNABLE = (".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".msi", ".scr", ".lnk", ".reg", ".jar", ".py", ".pyw")
@@ -12030,6 +12126,8 @@ def run_task(task, hand_in_freely=False, context=""):
 
             def act(action, text, point):
                 """Do one browser or screen action. Returns None when done, or why it could not be done."""
+                if auto_stop.is_set():
+                    return "stopped"
                 if action == "click" and point:
                     browser.click(*point)
                 elif action in ("type", "replace", "secret") and text:
@@ -12152,12 +12250,15 @@ def run_task(task, hand_in_freely=False, context=""):
         log_error("task")
         summary = f"Stopped: {type(e).__name__}: {e}"
     finally:
-        try:
-            if browser and browser.real and getattr(browser, "guest", None):
-                browser.leave()
-        except Exception:
-            log_error("sharing the screen")
-        busy.clear()
+        if not given_up():
+            try:
+                if browser and browser.real and getattr(browser, "guest", None):
+                    browser.leave()
+            except Exception:
+                log_error("sharing the screen")
+            busy.clear()
+    if given_up():
+        return  # it was ended without this thread, which has only now woken up
     summary = limit_stop(task, summary)
     if summary == "Stopped." and time.time() - STOP_WHY["at"] < 20:
         summary = STOP_WHY["text"]
@@ -12687,8 +12788,9 @@ def run_auto(rect):
     except Exception as e:
         log_error("auto run")
         note = f"Stopped: {type(e).__name__}: {e}"
-    finally:
-        busy.clear()
+    if given_up():
+        return  # it was ended without this thread, which has only now woken up
+    busy.clear()
     events.put(("auto_done", (answered, note, waiting_submit)))
 
 
@@ -12938,6 +13040,67 @@ def limit_stop(task, summary):
     return "Stopped: " + limit_line() + " Say \"carry on\" when it is back and I will pick this up again."
 
 
+def end_tree(proc):
+    """End a program and everything it started. Claude Code can be a small script that starts the real thing, and that
+    would go on by itself otherwise, still holding the pipe its answer is read from."""
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5, creationflags=0x08000000)
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_through(command, text, folder, env, timeout, halt=lambda: False):
+    """Run a program without a window, hand it text and return (exit code, what it printed, its error text). It is never
+    waited for beyond timeout (that raises TimeoutExpired), nor once halt says that the answer is no longer wanted."""
+    proc = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", creationflags=0x08000000)
+    out, trouble = [], []
+
+    def read(pipe, into):
+        try:
+            for line in pipe:
+                into.append(line)
+        except (OSError, ValueError):
+            pass
+
+    def send():
+        try:
+            proc.stdin.write(text)
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    crew = [threading.Thread(target=read, args=(proc.stdout, out), daemon=True),
+            threading.Thread(target=read, args=(proc.stderr, trouble), daemon=True)]
+    for each in crew + [threading.Thread(target=send, daemon=True)]:
+        each.start()
+    end, over = time.time() + timeout, 0.0
+    while any(each.is_alive() for each in crew):
+        crew[0].join(0.1) if crew[0].is_alive() else crew[1].join(0.1)
+        now = time.time()
+        if halt():
+            end_tree(proc)
+            return 1, "", "stopped"
+        if now > end:
+            end_tree(proc)
+            raise subprocess.TimeoutExpired(command[0], timeout)
+        if proc.poll() is not None:  # it is over; something it started may keep the pipe open for good
+            over = over or now
+            if now - over > 3:
+                end_tree(proc)
+                break
+    try:
+        code = proc.wait(5)
+    except subprocess.TimeoutExpired:
+        end_tree(proc)
+        code = 1
+    return code, "".join(out), "".join(trouble)
+
+
 def run_claude(prompt, folder, extra, timeout, form="text"):
     """Run Claude Code once without a window and return (exit code, what it printed, its error text).
 
@@ -12946,18 +13109,16 @@ def run_claude(prompt, folder, extra, timeout, form="text"):
     if limited():  # the plan has run out: nothing is started for an answer that cannot come
         return 1, "", limit_line(False)
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    done = subprocess.run(
+    code, said, trouble = run_through(
         [find_claude(), "-p", "--no-session-persistence"] + (["--output-format", form] if form else []) + extra,
-        input=prompt, cwd=folder, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, creationflags=0x08000000,  # no console window
-    )
-    printed = done.stdout.strip()
+        prompt, folder, env, timeout, claude_warm.halt)
+    printed = said.strip()
     if len(printed) > 600:  # (a report in JSON: the message is its "result")
         found = re.search(r'"result"\s*:\s*"((?:[^"\\]|\\.){0,500})"', printed)
         printed = found.group(1) if found and '"is_error":true' in printed.replace(" ", "") else ""
-    if plan_limit(printed) or (done.returncode and plan_limit(done.stderr.strip()[-500:])):
+    if plan_limit(printed) or (code and plan_limit(trouble.strip()[-500:])):
         return 1, "", limit_line(False)
-    return done.returncode, done.stdout.strip(), done.stderr.strip()
+    return code, said.strip(), trouble.strip()
 
 
 CLAUDE_FILE_NOTE = " The screenshot is the file shot.png in the current folder. Read that file first."
@@ -13138,7 +13299,7 @@ class ClaudeWarm:
 
 
 claude_warm = ClaudeWarm()
-claude_warm.halt = lambda: auto_running and auto_stop.is_set()
+claude_warm.halt = lambda: given_up() or auto_running and auto_stop.is_set()
 # For spoken questions: the small model with a short system prompt, kept ready only while there is someone talking.
 # For the small text jobs (a rewrite, marking a quiz answer, naming a chat): the small model, kept ready from the first
 # one that is asked for until ten minutes after the last.
@@ -14721,7 +14882,7 @@ def phone_session(device):
             change_phones(lambda data: [phone.update(fails=0, last=time.time()) for phone in data["phones"] if phone["id"] == device["id"]])
             PORTAL.update(inside=True, looking=True, point=None, device=device["id"], aloud=False)
         link.first(t="in", rel={"e": link.me, "got": link.got}, pc=os.environ.get("COMPUTERNAME") or "your PC", screens=len(portal_screens()), working=auto_running,
-                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True)
+                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True, restart=True)
         link.admit(rel)
         if not fresh:
             return
@@ -14793,12 +14954,25 @@ def phone_session(device):
             return let_in(what.get("rel")) if good else wrong()
         if not link.ready:
             return  # nothing else is listened to before the PIN
-        if kind == "text":
+        if kind == "restart" or kind == "text" and wants_restart(str(what.get("text") or "")[:100]):
+            link.note(t="note", text="Restarting Ace on your PC. It'll be back in about 20 seconds.")
+            threading.Timer(0.8, restart_now, args=("I restarted, because you asked me to on your phone.",)).start()
+        elif kind == "text":
             events.put(("phone_said", str(what.get("text") or "").strip()[:4000]))
         elif kind == "answer":
             events.put(("phone_answer", bool(what.get("yes"))))
-        elif kind == "stop":
+        elif kind == "stop":  # done right here, so that it works when the window stands still
+            if not auto_running:
+                link.note(t="work", on=False)
+                return link.note(t="note", text="Nothing is running on your PC.")
+            stop_now()
             events.put(("phone_stop", None))
+            link.note(t="stopping")
+
+            def stuck(began=PORTAL.get("job", 0)):
+                if auto_running and PORTAL.get("job", 0) == began:
+                    link.note(t="stuck", text="Ace on your PC doesn't react. Restart it?")
+            threading.Timer(9.0, stuck).start()
         elif kind == "view":
             def edge(name):
                 return max(480, min(1920, int(what.get(name) or 1280)))
@@ -17710,9 +17884,12 @@ class AnswerBox:
         self.chat_run = {"kind": "run", "plan": [], "done": 0, "steps": [], "state": "working"}
         self.chat_log.append(self.chat_run)
         self.chat_waiting = None
+        PORTAL["job"] = self.job_began
         portal_tell(t="work", on=True)
         self.show_chat()
-        threading.Thread(target=self.connect_then_run, args=(task, hand_in_freely, context, area), daemon=True).start()
+        self.job_task, self.step_at, self.slow_said = task, time.time(), False
+        self.job_thread = threading.Thread(target=self.connect_then_run, args=(task, hand_in_freely, context, area), daemon=True)
+        self.job_thread.start()
         if getattr(self, "voice_job", False) and not CALL["on"] and options["job_ears"] and not options["safe"] and speech_ready():
             threading.Thread(target=job_ears, daemon=True).start()
 
@@ -17721,8 +17898,13 @@ class AnswerBox:
         time, because reaching a browser can take a moment and the window must stay quick meanwhile."""
         global browser
         try:
-            browser = connect_browser()
+            found = connect_browser()
+            if given_up():  # it took so long that the job was ended meanwhile
+                return let_go(found)
+            browser = found
         except Exception:
+            if given_up():
+                return
             # No browser to reach: work on the screen itself, with the real mouse and keyboard. The chat
             # shrinks to the pill so that it is not in the way of what the model looks at and clicks.
             browser = ScreenDevice(area, self.last_outside)
@@ -17827,11 +18009,39 @@ class AnswerBox:
         self.ghost_canvas.itemconfigure(self.ghost_ring, state="normal", outline=look[0])
 
     def stop_task(self):
-        """The Stop button: end the running job, also when it is waiting on a question."""
-        global task_allowed
-        task_allowed = False
-        auto_stop.set()
-        task_gate.set()
+        """The Stop button: end the running job, also when it is waiting on a question, and also when it stands still."""
+        stop_now()
+        if auto_running:
+            self.root.after(4000, self.give_up, getattr(self, "job_began", 0))
+
+    def give_up(self, began, why="Stopped. It was stuck, so I cut it off."):
+        """A job that has not ended by itself a few seconds after Stop is ended without it."""
+        thread = getattr(self, "job_thread", None)
+        if not auto_running or getattr(self, "job_began", 0) != began or not thread or not thread.is_alive():
+            return
+        thread.given_up = True
+        try:
+            where = traceback.format_stack(sys._current_frames()[thread.ident])
+            log_line("a job stood still and was cut off", "".join(where[-6:]))
+        except Exception:
+            log_error("cutting off a job")
+        stop_now()
+        busy.clear()
+        if self.job_task is None:  # the answering of a page on the screen itself, not a job in the chat
+            return self.handle("auto_done", ([], why, None))
+        self.handle("task_done", (self.job_task, [], why, None))
+
+    def watch_job(self):
+        """A step that never ends: said after three minutes, cut off after twelve."""
+        if not auto_running or self.chat_waiting or not getattr(self, "job_thread", None) or not self.job_thread.is_alive():
+            self.step_at = time.time()
+            return
+        still = time.time() - self.step_at
+        if still > 720:
+            self.give_up(self.job_began, "Stopped. One step didn't finish in twelve minutes, so I cut it off. Say \"carry on\" and I'll try again.")
+        elif still > 180 and not self.slow_said:
+            self.slow_said = True
+            self.chat_say("This step has taken three minutes so far. I'm still on it. If it looks stuck, press Stop.")
 
     def answer_task(self, allowed):
         """The user's answer to "allow this step?"."""
@@ -19230,7 +19440,7 @@ class AnswerBox:
         if auto_running:  # pressing the hotkey while it is typing or auto-answering stops it
             if auto_stop.is_set() and ("press", "") not in self.next_up:
                 self.next_up.append(("press", ""))  # pressed again while it is stopping: an answer is wanted
-            auto_stop.set()
+            self.stop_task()
             return
         if busy.is_set() and not self.rebinding and not self.waiting and ("press", "") not in self.next_up:
             self.next_up.append(("press", ""))  # the last answer is still being finished: straight after it
@@ -19295,7 +19505,7 @@ class AnswerBox:
         """Start an auto run, or stop the one in progress."""
         global auto_running
         if auto_running:
-            auto_stop.set()
+            self.stop_task()
             return
         if busy.is_set() or self.rebinding:
             return
@@ -19340,7 +19550,10 @@ class AnswerBox:
         self.root.withdraw()  # stays out of the way for the whole run
         self.root.update()
         self.set_status("Ace: starting in the background..." if browser else "Ace: starting...")
-        threading.Thread(target=run_auto, args=(rect,), daemon=True).start()
+        self.job_began, self.job_task, self.step_at, self.slow_said = time.time(), None, time.time(), False
+        PORTAL["job"] = self.job_began
+        self.job_thread = threading.Thread(target=run_auto, args=(rect,), daemon=True)
+        self.job_thread.start()
 
     def finish_auto(self, answered, note, waiting_submit=None):
         global auto_running, browser
@@ -19375,11 +19588,17 @@ class AnswerBox:
             browser = None
 
     def poll(self):
+        BEAT["count"] += 1
+        if time.time() - BEAT["job"] > 1:
+            BEAT["job"] = time.time()
+            self.watch_job()
         while True:
             try:
                 kind, payload = events.get_nowait()
             except queue.Empty:
                 break
+            if kind in ("task_step", "task_now", "task_plan", "task_ask", "task_confirm", "auto_status"):
+                self.step_at = time.time()
             if kind == "quit":
                 set_wake(False)
                 activity_flush()
@@ -19889,6 +20108,12 @@ def main():
     threading.Thread(target=follow_rename, daemon=True).start()
     threading.Thread(target=launcher_watch, daemon=True).start()
     threading.Thread(target=portal_loop, daemon=True).start()
+    box.root.update_idletasks()
+    threading.Thread(target=window_watch, args=(user32.GetAncestor(ctypes.c_void_p(box.root.winfo_id()), 2) or box.root.winfo_id(),),
+                     daemon=True).start()
+    again = restart_note()
+    if again:
+        threading.Timer(3.0, lambda: events.put(("pc_note", ("Ace restarted", again)))).start()
     if options["seen_version"] != APP_VERSION:
         if options["welcomed"]:  # an update, not a first start: one line on what is new
             threading.Timer(8.0, lambda: events.put(("pc_note", (f"Ace updated to {APP_VERSION}", WHATS_NEW)))).start()
