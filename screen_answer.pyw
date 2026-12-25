@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageTk
 
-APP_VERSION = "5.56"  # raise this with every published change
+APP_VERSION = "5.57"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -263,9 +263,12 @@ options = {
     "notes": [],               # lines the user asked to have kept: "note that the essay needs three sources"
     "backup_made": 0.0,        # when Ace's memory was last backed up
     "backup_said": 0.0,        # when Ace last suggested a backup (once a month at most)
+    "reports": False,          # problems are sent to the user's reports page. Off until they turn it on
+    "reports_told": False,     # the one line that says reports exist has been shown
     "seen_version": "",        # the version whose what-is-new line was last shown
     "names": True,             # on the real screen, read the names of buttons and fields from Windows
     "portal": False,           # let phones that were connected here reach Ace through the portal
+    "phone_opens": True,       # while the portal is on, a small helper stays so a connected phone can open Ace
     "calls": True,             # saying the name (or the Talk hotkey) starts a voice call that stays open
     "pause": 2.5,              # seconds of quiet after the user speaks before it counts as finished
     "awake": True,             # keep the PC from going to sleep during a job or while a phone is connected
@@ -522,6 +525,7 @@ def log_error(where):
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION}  {where}\n{traceback.format_exc()}\n")
     except OSError:
         pass
+    report_error(where)
 
 
 def log_line(where, words):
@@ -2186,7 +2190,7 @@ def type_out(window, text):
             result = "Stopped typing."
     except Exception as e:
         log_error("typing")
-        result = f"Typing failed: {type(e).__name__}: {e}"
+        result = why_failed(e, "type that", trouble("I couldn't type that.", "Click into the box and press the hotkey again."))
     finally:
         busy.clear()
         events.put(("typed", result))
@@ -2664,6 +2668,7 @@ def speak_now(text):
 speaking = None
 voice_hold = threading.Event()  # the Talk hotkey is being held down: keep recording until it is let go
 voice_stop = threading.Event()  # set to end the listening early (the Talk hotkey pressed again)
+voice_cancel = threading.Event()  # the listening was called off (Esc, or a call opening): nothing is said about it
 spoken_job = False  # the running job was asked for by voice, so its result is read aloud
 
 
@@ -2991,6 +2996,7 @@ def said_once(text):
 
 def ear_ask(sound, big=False, wait=60, **settings):
     """The words in this WAV data, from the loaded speech program (big: the one with the bigger model)."""
+    REPORTER["mic"] = True  # from here on, problem reports carry no error messages
     mark = "ace" + os.urandom(12).hex()
     # temperature_inc 0: its own cure for a loop is to try up to six times over, which held up all talking for 20
     # seconds and more. It gets one try, and a loop is asked about again below, without the hint that led it there.
@@ -3005,6 +3011,7 @@ def ear_ask(sound, big=False, wait=60, **settings):
         words = " ".join(reply.read().decode("utf-8", "replace").split())
     if said_once(words) == words:
         return words
+    report("voice", "speech model", "The speech model got stuck repeating a word")  # (never the words)
     if settings.pop("prompt", None):
         return ear_ask(sound, big, wait, **{**settings, "temperature": "0.2"})
     return said_once(words)
@@ -3661,8 +3668,7 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
     path = DATA_DIR / ("voice.wav" if name == "sa_mic" else name + ".wav")
     mci(f"close {name}")  # left over from a run that was cut short
     if mci(f"open new type waveaudio alias {name}")[0]:
-        raise RuntimeError("No microphone could be opened. Plug one in, and in Windows Settings, Privacy, "
-                           "Microphone, let desktop apps use it.")
+        raise RuntimeError("No microphone could be opened. " + MIC_HELP)
     try:
         mci(f"set {name} time format ms")
         mci(f"set {name} format tag pcm")
@@ -3775,7 +3781,7 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
                 return None
             return path
         if mci(f'save {name} "{path}"')[0]:
-            raise RuntimeError("The recording could not be saved.")
+            raise RuntimeError("I couldn't save the microphone recording. Check your drive isn't full, then try again.")
     finally:
         mci(f"close {name}")
     if ear:
@@ -3791,6 +3797,7 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
 def hear(path):
     """Turn a recording into the words said in it. Gemini when there is a key (it hears well and takes
     about a second), else the speech recogniser built into Windows, which needs nothing but is rougher."""
+    REPORTER["mic"] = True  # from here on, problem reports carry no error messages
     if options["ears"] == "auto" and speech_ready():
         try:
             return hear_here(path)
@@ -4013,11 +4020,13 @@ def ear_mind(pieces, over):
                     if barged:
                         go_on()
                     continue
+                began = time.time()
                 if CALL["on"] and speech_ready() and options["ears"] == "auto":  # the quick way
                     with wave.open(str(path), "rb") as sound:
                         said = phone_words(sound.readframes(sound.getnframes()))
                 else:
                     said = hear_here(path) if private else hear(path)
+                report_slow(began)
             except Exception:
                 log_error("hearing")
                 continue
@@ -4239,10 +4248,13 @@ def listen_once(follow, over=False):
         if CALL["on"] and not follow:  # the key was only tapped, so a call opened: this was the start of it
             EAR["first"] = path
             return None
+        nothing = trouble("I didn't hear anything.", f"Check your mic isn't muted, then press {hotkey_name('talk')} again.")
         if path is None:
-            return events.put(("heard_nothing", None))
+            return events.put(("heard_nothing", None) if follow or voice_cancel.is_set() else ("heard_failed", nothing))
         events.put(("voice_note", "Got it..."))
+        began = time.time()
         words = hear(path)
+        report_slow(began)
         if over and ear["barge"]:
             if own_voice(words):
                 false_alarm()
@@ -4251,13 +4263,16 @@ def listen_once(follow, over=False):
         if not follow and re.search(r"[a-z]{2}", (words or "").lower()):
             voice_open(wav_sound(path))  # they pressed the key: this is who is listened to from now on
         if not re.search(r"[a-z]{2}", (words or "").lower()):
-            return events.put(("heard_nothing", None))  # a kept quiet recording that held no words after all
+            # a kept quiet recording that held no words after all
+            if options["ears"] == "auto" and speech_so_far():  # not the microphone: the good ears are not here yet
+                nothing = trouble(f"I couldn't make that out while {speech_so_far()}.", "Try again when they're in.")
+            return events.put(("heard_nothing", None) if follow or voice_cancel.is_set() else ("heard_failed", nothing))
         events.put(("heard", words))
     except Exception as e:
-        if follow:
+        if follow or voice_cancel.is_set():
             return events.put(("heard_nothing", None))
         log_error("listening")
-        events.put(("call_problem" if CALL["on"] else "heard_failed", str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"))
+        events.put(("call_problem" if CALL["on"] else "heard_failed", hear_failed_words(e)))
 
 
 wake = {"proc": None, "heard": "", "problem": ""}  # heard: the last thing the listener made out
@@ -4379,6 +4394,7 @@ def wake_watch(every=20.0):
                 continue
             failures += 1
             if failures >= 2:
+                report_listener()
                 other = "windows" if options["wake_ears"] == "whisper" else "whisper"
                 if other == "windows" or speech_ready():
                     options["wake_ears"], failures = other, 0
@@ -4396,8 +4412,8 @@ def wake_hint():
         return (f" Whisper last heard: \"{wake['heard']}\"." if wake["heard"] else
                 " Whisper is listening and has not made out any speech yet.")
     if wake["problem"]:
-        return f" It is not listening: {wake['problem']}. Check that Windows has a microphone set as the default " \
-               "and speech recognition for English (Settings, Time and language, Speech)."
+        return " It is not listening. Check your mic is Windows' default and English speech is installed, then switch " \
+               "this off and on."
     if wake["heard"]:
         return f" Last heard: \"{wake['heard']}\" (the number is how sure Windows was, 0 to 1)."
     return " It has not made out any speech yet; check the microphone if you have been talking."
@@ -4593,8 +4609,8 @@ def tv_send(keys=(), message=None, wait=35):
     try:
         link = connect(address, ssl=unchecked, open_timeout=6, close_timeout=1)
     except Exception as error:
-        raise RuntimeError("The TV did not answer (" + type(error).__name__ + "). It may be off, or on a different "
-                           "network than this PC.") from None
+        note_error("the TV", f"{type(error).__name__}: {error}")
+        raise RuntimeError("The TV did not answer. Check it's on and on the same Wi-Fi as this PC, then try again.") from None
     try:
         # The TV's first word settles it: connect (allowed, with a token to keep), unauthorized (it will
         # not have this PC) or a time-out (nobody answered its question). Anything else is passed over.
@@ -4605,8 +4621,8 @@ def tv_send(keys=(), message=None, wait=35):
             except TimeoutError:
                 break
             except Exception as error:
-                raise RuntimeError("The TV closed the connection (" + type(error).__name__ + "). Press Find in "
-                                   "Settings, TV, and choose Allow on the TV when it asks.") from None
+                note_error("the TV", f"{type(error).__name__}: {error}")
+                raise RuntimeError("The TV closed the connection. Press Find in Settings, TV, and choose Allow on the TV.") from None
             if hello.get("event") in ("ms.channel.connect", "ms.channel.unauthorized", "ms.channel.timeOut"):
                 break
         event = str(hello.get("event") or "")
@@ -4615,12 +4631,9 @@ def tv_send(keys=(), message=None, wait=35):
         if event != "ms.channel.connect":
             tv.pop("token", None)
             save_settings()
-            raise RuntimeError(
-                "The TV would not let this PC in (it answered " + event + "). Try once more and choose Allow on "
-                "the TV. If it says this again, the TV has this PC on its denied list: on the TV open Settings, "
-                "General (or Connection), External Device Manager, Device Connection Manager, Device List, remove "
-                "this PC or Ace from the list, and set Access Notification to First Time Only. Then press Find in "
-                "Settings, TV, again.")
+            note_error("the TV", "it answered " + event)
+            raise RuntimeError("The TV would not let this PC in. On the TV, remove this PC from Device List and choose Allow, "
+                               "then press Find in Settings, TV.")
         token = (hello.get("data") or {}).get("token")
         if token and str(token) != str(tv.get("token")):
             tv["token"] = str(token)
@@ -5021,7 +5034,8 @@ def selection_worker(request, kind, window, source, context):
                 f"{request}\nAnswer in one to four plain sentences, about this text:\n\n" + picked[:12000], small=False)
         if not result:
             clipboard_text(before)
-            return events.put(("selection_done", (request, "I could not do that just now.", False, source)))
+            why = why_failed("", "change that", trouble("The AI didn't answer about your selection.", "Try again in a moment."), True)
+            return events.put(("selection_done", (request, why, False, source)))
         if kind == "change":
             clipboard_text(result)
             if window:
@@ -5294,7 +5308,8 @@ def backup_worker(entry, quiet=False):
         words = backup_run(entry)
     except Exception:
         log_error("backup")
-        words = "The backup stopped on an error."
+        words = why_failed(sys.exc_info()[1], "finish the backup", trouble(
+            "The backup stopped part way.", "Check the drive is plugged in and has room, then ask again."))
     if not (quiet and "nothing new" in words):
         events.put(("backup_done", words))
     if words.startswith(("Backed up", "Rescued")):
@@ -5387,6 +5402,7 @@ def rundown_worker():
         events.put(("quick_done", ("rundown", rundown())))
     except Exception:
         log_error("rundown")
+        events.put(("quick_done", ("rundown", trouble("I couldn't put your rundown together.", "Ask me again in a moment."))))
 
 
 CLIPS = []  # the last things copied, newest first; kept in memory only, never written to disk
@@ -5587,9 +5603,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.56: Stop always works. A job that hangs is cut off within five seconds, and should Ace itself freeze, it "
-             "restarts on its own. You can restart it too: from the phone under Options, by a right-click on the icon by the clock, "
-             "or by saying \"restart yourself\".")
+WHATS_NEW = ("New in 5.57: your phone opens Ace when it's closed, as long as this PC is on and awake. One word always says what Ace is "
+             "doing: Listening, Thinking, Talking, Working or Needs you. When something goes wrong it says why and what to do next. "
+             "Say \"turn on problem reports\" and Claude hears about problems the moment they happen.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -7979,7 +7995,7 @@ def scrub_report(text):
     text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "(address)", text)
     for name in {os.environ.get("USERNAME"), Path.home().name}:
         if name and len(name) >= 3 and name.lower() not in ("ace", "user", "admin", "root", "owner"):
-            text = re.sub(r"(?i)(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", "(you)", text)
+            text = re.sub(r"(?i)(?<![A-Za-z])" + re.escape(name) + r"(?![A-Za-z])", "(you)", text)  # (also in name2026 or name_old)
     return text
 
 
@@ -8050,7 +8066,7 @@ def problem_worker():
         path = problem_report()
     except Exception:
         log_error("problem report")
-        events.put(("record_window", lambda box: record_say(box, "I could not make the problem report.", True)))
+        events.put(("record_window", lambda box: record_say(box, trouble("I could not make the problem report.", "Check your drive isn't full, then try again."), True)))
     else:
         did("file", f"Made a problem report, {path.name}")
         events.put(("record_window", lambda box: report_ready(box, path)))
@@ -8212,7 +8228,7 @@ def backup_ask(box):
         path = backup_write(first)
     except Exception:
         log_error("backing up Ace")
-        return record_say(box, "I could not make the backup. Nothing was changed.", True)
+        return record_say(box, "I could not make the backup, and nothing was changed. Check the drive has room, then try again.", True)
     did("file", f"Made a backup of Ace, {path.name}")
     record_say(box, f"Backed up. The file is here:\n{path}\nKeep a copy somewhere else too. Saved sign-ins, phones and your "
                     "voice are not in it.")
@@ -8236,7 +8252,7 @@ def restore_ask(box):
         return record_say(box, f"{problem} Nothing was changed.", True)
     except Exception:
         log_error("restoring a backup")
-        return record_say(box, "I could not restore that backup.", True)
+        return record_say(box, trouble("I could not restore that backup.", "Check the file is still there, then try again."), True)
     try:  # what can take effect at once
         if json.dumps(hotkeys, sort_keys=True) != keys and hotkey_thread_id:
             user32.PostThreadMessageW(hotkey_thread_id, WM_REBIND, 0, 0)
@@ -8272,6 +8288,9 @@ def last_backup_words():
 
 def record_command(words, said=""):
     """What did you do, report a problem, back up and restore. Returns what to say, or None for anything else."""
+    about_reports = report_command(words)
+    if about_reports is not None:
+        return about_reports
     asked = re.fullmatch(r"(?:what (?:did|have) you (?:do|done)|whatve you done|(?:show|tell) me what you (?:did|have done|changed)|"
                          r"(?:(?:show|open|read)(?: me)? )?(?:(?:the|my|your) )?activity log)(?: (?P<day>today|yesterday))?", words)
     if asked:
@@ -8287,6 +8306,566 @@ def record_command(words, said=""):
         events.put(("record_window", restore_ask))
         return "Okay. Pick the backup file on your PC."
     return None
+
+
+# ----- automatic problem reports. When something goes wrong, what happened is sent to the user's own reports page, where
+# it is read to fix Ace. Off until the user turns it on, because anybody can install Ace. Everything is cleaned before
+# it is kept or sent: no passwords or keys, no long numbers, and never anything the microphone heard. The server takes
+# reports only from a PC the owner let in with the six digit code worked out from this PC's own key.
+REPORT_KEY_FILE = DATA_DIR / "reports.key"   # this PC's key, sealed
+REPORT_FILE = DATA_DIR / "reports.bin"       # what waits to be sent and what went out already, sealed
+MARK_FILE = DATA_DIR / "running.json"        # there while Ace runs; one left behind means it did not close properly
+FAULT_FILE = DATA_DIR / "fault.log"          # where Python writes what it was doing when it is brought down
+BACKUP_SKIP = BACKUP_SKIP + ("reports", "reports_told")  # the key stays on this PC, so the switch does too
+REPORT_PAUSES = [5, 15, 45, 120, 300, 900]   # seconds between tries while a report cannot be sent
+REPORT_DAY, REPORT_SAME, REPORT_QUEUE, REPORT_SLOW = 30, 6 * 3600, 60, 15
+REPORTER = {"lock": threading.RLock(), "inbox": collections.deque(maxlen=100), "early": collections.deque(maxlen=20),
+            "kick": threading.Event(), "thread": None, "state": None, "network": {}, "fault": None,
+            "mic": False}  # mic: the microphone has been heard since Ace started
+REPORT_LOCAL = threading.local()  # inside: this thread is the reporter itself, so its own errors are not reported
+
+
+def report(kind, where, what="", error="", version=None):
+    """Note one problem, to be cleaned and sent from another thread. Never raises and never waits. While reports are
+    off the last 20 are kept in memory only, and go out if the user turns them on."""
+    try:
+        if getattr(REPORT_LOCAL, "inside", False):
+            return
+        entry = (time.time(), version or APP_VERSION, kind, str(where)[:300], str(what)[:1000], str(error)[-12000:])
+        with REPORTER["lock"]:
+            REPORTER["inbox" if options["reports"] else "early"].append(entry)
+        if options["reports"]:
+            report_wake()
+    except Exception:
+        pass
+
+
+def report_frames(text):
+    """A traceback with only where it happened and what kind of error it was: the messages, which may hold words
+    somebody said or typed, are dropped."""
+    out, after_file = [], False
+    for line in str(text).splitlines():
+        kept = None
+        if line.startswith(("Traceback ", "During handling", "The above exception")) or line.lstrip().startswith('File "'):
+            kept = line
+        elif line.startswith("    ") and after_file:
+            kept = line
+        elif re.match(r"[A-Za-z_][\w.]*(Error|Exception|Exit|Warning|Interrupt|Timeout)?(:|$)", line):
+            kept = line.split(":")[0]
+        after_file = line.lstrip().startswith('File "')
+        if kept:
+            out.append(kept)
+    return "\n".join(out)
+
+
+def report_network(problem):
+    """Is this only the network being away (no internet, a slow or refused connection)?"""
+    if isinstance(problem, urllib.error.HTTPError):
+        return False
+    if isinstance(problem, (urllib.error.URLError, TimeoutError, ConnectionError, socket.gaierror, socket.timeout)):
+        return True
+    return type(problem).__name__ in ("ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout",
+                                      "ReadError", "NetworkError", "RemoteProtocolError", "ServerDisconnectedError", "SSLEOFError")
+
+
+def report_private():
+    """Could an error message hold something that was said aloud? Words heard once can turn up in an error long after,
+    in any thread, so after the first ones only where it happened and the kind of error are sent."""
+    return spoken_job or REPORTER["mic"]
+
+
+def report_failure(kind, where, what="", problem=None, private=False):
+    """Report the exception being handled, or the one given. One that is only the network being away is left out, unless
+    the same one comes three times within an hour. The speech program is on this PC, so for it there is no such excuse."""
+    try:
+        if getattr(REPORT_LOCAL, "inside", False):
+            return
+        problem = problem or sys.exc_info()[1]
+        if problem is None or isinstance(problem, (SystemExit, KeyboardInterrupt)):
+            return
+        text = "".join(traceback.format_exception(type(problem), problem, problem.__traceback__))
+        if private or report_private() or re.search(r"(?i)hear|listen|speech|voice|wake|heard|call|dictat|said|say", where):
+            text = report_frames(text)  # (near the microphone a message could hold what was said)
+        if report_network(problem) and re.search(r"(?i)speech|whisper|hearing|voice", where):
+            kind, what = "voice", what or "The speech program on this PC could not be reached"
+        elif report_network(problem):
+            with REPORTER["lock"]:
+                times = REPORTER["network"].setdefault((where, type(problem).__name__), [])
+                times[:] = [at for at in times if time.time() - at < 3600] + [time.time()]
+                if len(times) < 3:
+                    return
+                times.clear()
+            kind, what = "update" if kind == "update" else "link", what or "The same connection problem three times in an hour"
+        report(kind, where, what or "Something went wrong", text)
+    except Exception:
+        pass
+
+
+def report_error(where):
+    """log_error's side of reporting: the exception it is writing down."""
+    report_failure("error", where)
+
+
+def report_step(step):
+    """One step of a job, cut down to what kind of action it was and whether it worked. What was typed, asked or
+    answered, and names of things on the screen, stay on the PC."""
+    step = " ".join(str(step).split())
+    if step.startswith("asked the user"):
+        return "asked the user something"
+    if step.lower().startswith("the user"):
+        return "the user added or did something"
+    verb = re.match(r"(double.?click|right.?click|click|type|replace|select|key|scroll|navigate|launch|window|open|drag|upload|"
+                    r"create|secret|wait|hover|camera|search(?:ed)?|read|write_file|move_file|run)\b", step)
+    name = verb.group(1) if verb else "a step"
+    if "no longer on the screen" in step:
+        return f"{name}: it was no longer on the screen"
+    if "did not work" not in step:
+        return name
+    why = step.split("did not work", 1)[1].lstrip(" :")
+    known = re.match(r"([A-Za-z]*(?:Error|Exception|Timeout))\b", why)
+    if not known:
+        known = re.match(r"(no installed app|there is no file|there is no place|no open window)", why)
+    return f"{name} did not work" + (f": {known.group(1)}" if known else "")
+
+
+def report_job(summary, steps):
+    """A job has ended. Reported when it stopped on an error, and when three or more of its steps did not work."""
+    try:
+        cause = REPORTER.pop("job_error", "")
+        if not options["reports"] and not steps:
+            return
+        failed = [report_step(step) for step in steps if "did not work" in str(step)]
+        if len(failed) >= 3:
+            report("step", "job steps", "Three or more steps of one job did not work", "\n".join(failed[-5:]))
+        summary = str(summary or "")
+        if (summary.startswith(("Stopped:", "Something went wrong")) and not limited() and not LIMIT_WORDS.search(summary)
+                and not auto_stop.is_set()):  # (not the user's Stop, and not the plan running out)
+            ending = re.sub(r"\"[^\"]*\"|'[^']*'", "(words)", " ".join(summary.split()))[:200]
+            if report_private():  # the microphone was in use: only the kind of error, as its message could repeat words
+                ending = ":".join(ending.split(":")[:2])[:80]
+            ending = f"{cause}. {ending}" if cause else ending
+            report("job", "a job", "A job stopped on an error",
+                   "\n".join(["Last steps:"] + [report_step(step) for step in steps[-5:]] + [ending]))
+    except Exception:
+        pass
+
+
+def report_listener():
+    """The listener for the name was found dead twice in a row."""
+    try:
+        report("voice", "listening for the name", "The listener for the name stopped twice in a row", wake_trouble())
+    except Exception:
+        pass
+
+
+def report_slow(began):
+    """A recording was turned into words; say so when that took too long. The words are not looked at."""
+    took = time.time() - began
+    if took > REPORT_SLOW:
+        report("voice", "speech to words", "A recording waited more than 15 seconds to be turned into words",
+               f"it took {int(took)} seconds")
+
+
+def report_clean(text, most):
+    """Text made safe to keep and send: secrets, the user's name and paths, long numbers and control characters out."""
+    text = str(text)[-12000:]
+    try:
+        key = report_key()
+        if key:
+            text = text.replace(key, "(hidden)")
+    except Exception:
+        pass
+    text = hide_secrets(scrub_report(text))
+    text = re.sub(r"(?<![\w-])(?:\d[ -]?){13,19}(?![\w-])|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b", "(number)", text)
+    text = re.sub(r'(", line \d{1,6})|\d{5,}', lambda m: m[1] or "(number)", text)  # line numbers are what finds a fault
+    text = "".join(c for c in text.replace("\r", "") if c == "\n" or c >= " " and not "\x7f" <= c <= "\x9f")
+    return text.strip()[-most:]
+
+
+def report_key(make=False):
+    """This PC's key for the reports page, made the first time it is asked for with make. "" when there is none."""
+    try:
+        return _sealed(REPORT_KEY_FILE.read_bytes(), False).decode("ascii")
+    except FileNotFoundError:
+        if not make:
+            return ""
+    except Exception:
+        if not make:
+            return ""
+    key = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    REPORT_KEY_FILE.write_bytes(_sealed(key.encode("ascii"), True))
+    return key
+
+
+def report_code(key):
+    """The six digits the owner tells Claude once, so that the server takes this PC's reports."""
+    number = int(hashlib.sha256(("ace code " + key).encode()).hexdigest()[:8], 16) % 1000000
+    return f"{number:06d}"[:3] + " " + f"{number:06d}"[3:]
+
+
+def report_state():
+    """What waits to be sent and what has gone, read from disk the first time."""
+    with REPORTER["lock"]:
+        if REPORTER["state"] is None:
+            state = {"queue": [], "seen": {}, "day": "", "n": 0, "last": 0.0, "waiting": False}
+            try:
+                found = json.loads(_sealed(REPORT_FILE.read_bytes(), False).decode("utf-8"))
+                state.update({name: value for name, value in found.items() if type(value) is type(state.get(name))})
+                state["queue"] = [item for item in state["queue"] if isinstance(item, dict) and "uid" in item]
+            except Exception:
+                pass  # none yet, or unreadable: start empty
+            REPORTER["state"] = state
+        return REPORTER["state"]
+
+
+def report_save():
+    """Write the queue to disk, so that it is still there after a crash or with no internet."""
+    try:
+        with REPORTER["lock"]:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            part = REPORT_FILE.with_name(REPORT_FILE.name + ".new")
+            part.write_bytes(_sealed(json.dumps(report_state()).encode("utf-8"), True))
+            os.replace(part, REPORT_FILE)
+    except Exception:
+        pass
+
+
+def report_queue(at, version, kind, where, what, error):
+    """Put one cleaned problem in the queue. The same one goes out once, then only a count at most every 6 hours,
+    and no more than 30 are queued in a day."""
+    if kind not in ("error", "job", "step", "crash", "freeze", "voice", "update", "deploy", "link", "test"):
+        return  # the server would refuse it, and the others sent with it
+    item = {"uid": os.urandom(8).hex(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)), "version": version[:12],
+            "kind": kind, "where": " ".join(report_clean(where, 200).split())[:120],
+            "what": " ".join(report_clean(what, 600).split())[:500], "error": report_clean(error, 4000), "count": 1}
+    with REPORTER["lock"]:
+        if not options["reports"]:
+            return  # turned off while this one was being cleaned
+        state, now = report_state(), time.time()
+        queue_ = state["queue"]
+        if kind == "test":  # (turning it on has to reach the server, whatever has been sent today)
+            queue_[:] = [other for other in queue_ if other["kind"] != "test"] + [item]
+            return report_save()
+        last = next((line for line in reversed((item["error"] or item["what"]).splitlines()) if line.strip()), "")
+        item["sig"] = "|".join((kind, item["where"], re.sub(r"\d+", "#", last.strip())))[:400]
+        today = time.strftime("%Y-%m-%d")
+        if state["day"] != today:
+            state["day"], state["n"] = today, 0
+        seen = state["seen"].get(item["sig"])
+        if seen:
+            seen["held"] += 1
+            waiting = next((other for other in queue_ if other.get("sig") == item["sig"]), None)
+            if waiting:  # not gone yet: it goes with a higher count
+                waiting["count"], seen["held"] = waiting["count"] + seen["held"], 0
+                return report_save()
+            if now - seen["at"] < REPORT_SAME:
+                return report_save()
+            item["count"] = seen["held"]
+        if state["n"] < REPORT_DAY:
+            state["n"] += 1
+            state["seen"][item["sig"]] = {"at": now, "held": 0}
+            queue_.append(item)
+            del queue_[:-REPORT_QUEUE]
+        for old in sorted(state["seen"], key=lambda name: state["seen"][name]["at"])[:-200]:
+            del state["seen"][old]
+        report_save()
+
+
+def report_take():
+    """Move what has been noted into the queue on disk."""
+    was, REPORT_LOCAL.inside = getattr(REPORT_LOCAL, "inside", False), True
+    try:
+        while True:
+            with REPORTER["lock"]:
+                if not (options["reports"] and REPORTER["inbox"]):
+                    return
+                entry = REPORTER["inbox"].popleft()
+            try:
+                report_queue(*entry)
+            except Exception:
+                pass  # one that cannot be cleaned is not sent at all
+    finally:
+        REPORT_LOCAL.inside = was
+
+
+def report_send():
+    """Send the oldest few. Returns "sent", "waiting" (not let in yet) or "later"."""
+    with REPORTER["lock"]:
+        batch, size = [], 0
+        for item in report_state()["queue"][:20]:
+            size += len(json.dumps(item))
+            if batch and size > 55000:  # the server takes 64 KB at a time
+                break
+            batch.append(item)
+    key = report_key()
+    if not batch or not key:
+        return "later"
+
+    class Stay(urllib.request.HTTPRedirectHandler):  # the key is for this address only
+        def redirect_request(self, *args):
+            return None
+
+    body = json.dumps({"reports": [{name: value for name, value in item.items() if name not in ("uid", "sig")}
+                                   for item in batch]}).encode("utf-8")
+    request = urllib.request.Request(PORTAL_URL + "/api/reports", body,
+                                     {"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                                      "User-Agent": "Ace/" + APP_VERSION})
+    try:
+        with urllib.request.build_opener(Stay).open(request, timeout=15) as reply:
+            status = reply.status
+    except urllib.error.HTTPError as problem:
+        status = problem.code
+    except Exception:
+        return "later"
+    with REPORTER["lock"]:
+        state = report_state()
+        if status == 202:
+            state["waiting"] = True
+            report_save()
+            return "waiting"
+        if status not in (200, 400, 413):  # (400 and 413 would be refused again, so those are dropped)
+            return "later"
+        sent = {item["uid"] for item in batch}
+        state["queue"][:] = [item for item in state["queue"] if item["uid"] not in sent]
+        if status == 200:
+            state["last"], state["waiting"] = time.time(), False
+        report_save()
+        return "sent"
+
+
+def report_wake():
+    """Start the thread that sends, or tell it there is something new. None runs while reports are off."""
+    with REPORTER["lock"]:
+        REPORTER["kick"].set()
+        if options["reports"] and not REPORTER["thread"]:
+            REPORTER["thread"] = threading.Thread(target=report_worker, daemon=True)
+            REPORTER["thread"].start()
+
+
+def report_worker():
+    """Worker thread: send at once, then with growing pauses while it cannot, and end when there is nothing left."""
+    REPORT_LOCAL.inside = True
+    tries = 0
+    try:
+        while True:
+            REPORTER["kick"].clear()
+            report_take()
+            with REPORTER["lock"]:
+                if not options["reports"] or not (report_state()["queue"] or REPORTER["inbox"]):
+                    REPORTER["thread"] = None
+                    return
+            result = report_send()
+            if result == "sent":
+                tries = 0
+                continue
+            pause = REPORT_PAUSES[min(tries, len(REPORT_PAUSES) - 1)]
+            tries += 1
+            # while waiting to be let in: every 15 seconds for a quarter of an hour (the site runs in several copies, and
+            # it has to meet the one that is asked to let it in), then every five minutes, which keeps the code good
+            REPORTER["kick"].wait((min(pause, 15) if tries < 60 else 300) if result == "waiting" else pause)
+    except Exception:
+        with REPORTER["lock"]:
+            REPORTER["thread"] = None
+
+
+def report_on():
+    """Turn reports on, send one test report, and return what to say, with the code."""
+    try:
+        key = report_key(make=True)
+    except Exception:
+        log_error("turning on problem reports")
+        return "I could not turn problem reports on."
+    if options["reports"]:
+        return f"Problem reports are already on. Your code is {report_code(key)}."
+    options["reports"] = True
+    save_settings()
+    with REPORTER["lock"]:
+        REPORTER["inbox"].append((time.time(), APP_VERSION, "test", "turning reports on", "Problem reports were turned on", ""))
+        REPORTER["inbox"].extend(REPORTER["early"])
+        REPORTER["early"].clear()
+    report_wake()
+    return f"Problem reports are on. Tell Claude this code once: {report_code(key)}."
+
+
+def report_off():
+    """Turn reports off and throw away anything not sent yet."""
+    if not options["reports"]:
+        return "Problem reports are already off."
+    options["reports"] = False
+    save_settings()
+    with REPORTER["lock"]:
+        REPORTER["inbox"].clear()
+        report_state()["queue"].clear()
+        report_save()
+        REPORTER["kick"].set()
+    return "Okay. I will not send problem reports any more."
+
+
+def report_hint():
+    """The line under the Settings switch."""
+    if not options["reports"]:
+        return ("Off. When something breaks, Ace can send what happened to your reports page so it gets fixed. "
+                "No passwords, and nothing you said.")
+    state, key = report_state(), report_key()
+    if key and (state["waiting"] or not state["last"]):
+        return f"On, waiting to be let in. Tell Claude this code once: {report_code(key)}."
+    when = time.strftime("%b %d, %I:%M %p", time.localtime(state["last"])).replace(" 0", " ")
+    return f"On. The last report was sent {when}. Say \"open the reports page\" to see them."
+
+
+def report_open():
+    """Open the reports page in the browser with this PC's key after the #, which is never sent to the server."""
+    key = report_key()
+    if not key:
+        return "Turn on problem reports first. Say \"turn on problem reports\"."
+    import webbrowser
+    threading.Thread(target=lambda: webbrowser.open(PORTAL_URL + "/reports#k=" + key), daemon=True).start()
+    return "Opening your reports page on this PC."
+
+
+def report_command(words):
+    """The spoken and typed commands about problem reports, or None for anything else."""
+    if re.fullmatch(r"(turn on|enable|start sending|send)( automatic)? problem reports|turn (automatic )?problem reports on", words):
+        return report_on()
+    if re.fullmatch(r"(stop( sending)?|turn off|disable|dont send( any)?)( automatic)? problem reports|"
+                    r"turn (automatic )?problem reports off", words):
+        return report_off()
+    if re.fullmatch(r"(open|show)( me)?( the| my)?( problem)? reports page", words):
+        return report_open()
+    if re.fullmatch(r"(what is|whats|tell me|say)( my| the)? report(s|ing)? code", words):
+        key = report_key()
+        return (f"Your report code is {report_code(key)}." if key
+                else "You have no code yet. Say \"turn on problem reports\" to get one.")
+    return None
+
+
+def report_boot():
+    """When this PC was started, in seconds since 1970."""
+    tick = ctypes.WinDLL("kernel32").GetTickCount64
+    tick.restype = ctypes.c_ulonglong
+    return time.time() - tick() / 1000
+
+
+def report_running(pid, since):
+    """Is the program that left the mark still running? (A second copy of Ace must not take the first for a crash.)
+    Windows gives an old process id to new programs, so it must also be one that was already there at that time."""
+    if int(pid) == os.getpid():
+        return False  # this run has only just started, so the mark is not its own
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x00101000, False, int(pid))  # may wait for it and ask when it started, nothing else
+    if not handle:
+        return False
+    try:
+        if kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) != 0x102:
+            return False  # it has ended
+        times = (ctypes.c_ulonglong * 4)()  # started, ended, and time spent, in 100 ns since 1601
+        if not kernel.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(times, 8 * n) for n in range(4)]):
+            return True
+        return times[0] / 1e7 - 11644473600 <= since + 1
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
+def report_crash_text(fault):
+    """What Python wrote as it was brought down, and the end of the error log without the messages in it."""
+    starts = [found.start() for found in re.finditer(r"(?m)^(Fatal Python error|Windows fatal exception)", fault)]
+    fault = fault[starts[-1]:] if starts else fault
+    current = re.search(r"(?ms)^Current thread .*?(?=^\S|\Z)", fault)
+    if current and len(fault) > 2400:
+        fault = fault.splitlines()[0] + "\n\n" + current.group(0)
+    try:
+        with open(ERROR_LOG, "rb") as record:
+            record.seek(max(0, ERROR_LOG.stat().st_size - 8000))
+            tail = record.read().decode("utf-8", "replace")
+        head = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  v"
+        entries = [part for part in re.split(rf"(?m)^(?={head})", tail) if re.match(head, part)]
+        tail = "\n".join(line for part in entries[-3:]
+                         for line in [part.splitlines()[0]] + report_frames("\n".join(part.splitlines()[1:])).splitlines())
+    except OSError:
+        tail = ""
+    parts = []
+    if tail:
+        parts.append("Last lines of the error log:\n" + tail[-1400:])
+    if fault.strip():
+        parts.append("Python's own note:\n" + fault.strip()[:2400])
+    return "\n\n".join(parts)
+
+
+def report_closed():
+    """Ace is closing properly (or Windows is shutting down): take the running mark away."""
+    try:
+        if json.loads(MARK_FILE.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            MARK_FILE.unlink()
+    except Exception:
+        pass
+
+
+def report_hooks():
+    """Also report errors nothing else catches: in a thread, and one that ends the program. (Window callbacks already
+    go through log_error.)"""
+    thread_before = threading.excepthook
+
+    def in_thread(args):
+        was, REPORT_LOCAL.inside = getattr(REPORT_LOCAL, "inside", False), True
+        try:
+            thread_before(args)  # (it writes error.log; its report would carry the message, so only the one below goes)
+        finally:
+            REPORT_LOCAL.inside = was
+        if args.exc_type is not SystemExit:  # (a thread cannot be shown to be free of heard words, so never its message)
+            report_failure("error", f"thread {args.thread.name if args.thread else ''}", problem=args.exc_value, private=True)
+
+    main_before = sys.excepthook
+
+    def at_the_top(kind, value, trace):
+        text = "".join(traceback.format_exception(kind, value, trace))
+        report("error", "starting or running Ace", "Something went wrong", report_frames(text) if report_private() else text)
+        report_take()  # this program is ending: to disk now
+        main_before(kind, value, trace)
+
+    threading.excepthook, sys.excepthook = in_thread, at_the_top
+
+
+def report_start():
+    """Once, as Ace starts: see whether the last run ended properly, keep the mark for this one, send what is still
+    waiting, and say once ever that reports exist."""
+    try:
+        import atexit
+        import faulthandler
+        report_hooks()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            before = json.loads(MARK_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            before = None
+        since = float(before.get("at", 0)) if before else 0
+        if since > report_boot() and report_running(before.get("pid", 0), since):
+            before = None  # another copy is running: its mark and its notes are left alone
+        else:
+            try:
+                fault = FAULT_FILE.read_bytes()[-20000:].decode("utf-8", "replace")
+            except OSError:
+                fault = ""
+            REPORTER["fault"] = open(FAULT_FILE, "w", encoding="utf-8")
+            faulthandler.enable(REPORTER["fault"], all_threads=True)
+            MARK_FILE.write_text(json.dumps({"version": APP_VERSION, "at": time.time(), "pid": os.getpid()}), encoding="utf-8")
+            atexit.register(report_closed)
+        if before and since > report_boot():  # (after a restart of the PC it proves nothing)
+            version = str(before.get("version", ""))[:12]
+            report("crash", "Ace", "Ace closed without saying goodbye", report_crash_text(fault), version=version)
+        if options["reports"]:
+            report_wake()
+        elif not options["reports_told"]:
+            options["reports_told"] = True
+            save_settings()
+            line = ("I can now send a report by myself when something breaks, so it gets fixed. It is off. "
+                    "To turn it on, say \"turn on problem reports\".")
+            later = threading.Timer(12.0, lambda: events.put(("record_window", lambda box: box.chat_say(line))))
+            later.daemon = True
+            later.start()
+    except Exception:
+        log_error("starting problem reports")
 
 
 def self_check():
@@ -8316,7 +8895,8 @@ def self_check():
                          ("Microphone: records, but only silence. Check that the right mic is the Windows default "
                           "and is not muted." if frames else "Microphone: recorded nothing."))
     except Exception as problem:
-        lines.append(f"Microphone: NOT working ({type(problem).__name__}).")
+        note_error("the self check", f"{type(problem).__name__}: {problem}")
+        lines.append("Microphone: NOT working. " + MIC_HELP)
     lines.append("Speech to text on this PC: installed." if speech_ready() else
                  "Speech to text on this PC: not downloaded yet (it downloads the first time you talk).")
     try:
@@ -8409,7 +8989,8 @@ def undo_last():
             press_key(0x5A, ctrl=True)
             return "Undid the rewrite."
     except OSError as problem:
-        return f"I could not undo that: {problem}"
+        note_error("undo", f"{type(problem).__name__}: {problem}")
+        return why_failed(problem, "undo that")
     return "I could not undo that."
 
 
@@ -8576,6 +9157,7 @@ def update_now():
         compile(source, "update", "exec")
         published = re.search(r'^APP_VERSION = "([^"]+)"', source, re.M)
     except Exception:
+        report_failure("update", "downloading the update", "Ace's update could not be downloaded")
         return "I could not reach the update site. Check the internet and try again."
     if not published or published.group(1) == APP_VERSION:
         return f"I am up to date. This is version {APP_VERSION}."
@@ -9492,7 +10074,7 @@ def quick_command(said):
             return str(problem) if "not something I can do" not in str(problem) else None
         except Exception:
             log_error("tv command")
-            return "The TV did not take that."
+            return "The TV did not take that. Check it's on, then say it again."
     if re.fullmatch(r"(stop asking( me)?|dont ask( me)?( again| anymore| first)?|no more asking)", words):
         options["ask"] = False
         save_settings()
@@ -9566,6 +10148,8 @@ def dictate_out(words, window):
         type_text(words.strip() + " ")
     except Exception:
         log_error("dictation")
+        words = trouble("I couldn't type that.", "Click into the box, then say it again.")
+        events.put(("record_window", lambda box: hud_trouble(box, words)))
 
 
 def quick_worker(said):
@@ -9915,7 +10499,7 @@ def hotkey_loop():
             module = ctypes.windll.kernel32.GetModuleHandleW(None)
             hook = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_hook, module, 0)
             if not hook:
-                events.put(("error", "Windows refused the mouse hook, so mouse buttons cannot be used."))
+                events.put(("error", "Windows won't let me use your mouse buttons. Pick a keyboard key in Settings, Hotkeys."))
         elif hook and not want_hook:
             user32.UnhookWindowsHookEx(hook)
             hook = None
@@ -10066,6 +10650,8 @@ def tray_menu(hwnd):
 @WNDPROC
 def tray_window_proc(hwnd, message, wparam, lparam):
     try:
+        if message == 0x16 and wparam:  # WM_ENDSESSION: Windows is shutting down or signing out
+            report_closed()
         if message == WM_TRAY:
             if lparam == WM_LBUTTONUP:
                 events.put(("show", None))
@@ -10138,8 +10724,9 @@ def check_for_update(announce):
         elif announce:
             events.put(("update_status", "Up to date"))
     except Exception:
+        report_failure("update", "downloading the update", "Ace's update could not be downloaded")
         if announce:
-            events.put(("update_status", "Could not check"))
+            events.put(("update_status", "No connection, try later"))
 
 
 def update_loop():
@@ -10167,9 +10754,16 @@ def scale_for(rect):
 
 def restart():
     """Start a fresh copy, which downloads the newest code, and end this one."""
+    mark = MARK_FILE.read_text(encoding="utf-8") if MARK_FILE.exists() else ""
+    report_closed()  # (before the new copy looks for the mark)
     command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, sys.argv[0]]
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
-    subprocess.Popen(command, env=env, close_fds=True)
+    try:
+        subprocess.Popen(command, env=env, close_fds=True)
+    except OSError:
+        if mark:  # this one goes on, so a crash later on is still to be noticed
+            MARK_FILE.write_text(mark, encoding="utf-8")
+        raise
     tray_remove()
     claude_warm.close()
     claude_step.close()
@@ -10198,7 +10792,7 @@ def restart_now(why):
         (DATA_DIR / "restarted.txt").write_text(f"{time.time():.0f} {why}", encoding="utf-8")
     except OSError:
         pass
-    threading.Timer(4.0, os._exit, args=(0,)).start()  # when even the tidying up stands still
+    threading.Timer(2.0, os._exit, args=(0,)).start()  # when even the tidying up stands still
     restart()
 
 
@@ -10227,6 +10821,8 @@ def window_watch(handle):
                 log_line("the window stands still", "\n".join(
                     f"-- {names.get(ident, ident)}\n" + "".join(traceback.format_stack(frame)[-5:])
                     for ident, frame in sys._current_frames().items())[:12000])
+                report("freeze", "the window", "The window stood still for 12 seconds",
+                       "".join(traceback.format_stack(sys._current_frames()[threading.main_thread().ident])[-8:]))
                 portal_tell(t="note", text="Ace on your PC has frozen. It restarts itself in half a minute if it doesn't recover.")
             if still >= 40 and time.time() - began > HANG_GRACE:  # (not again and again, should it be the start that hangs)
                 portal_tell(t="note", text="Restarting Ace on your PC now.")
@@ -10237,13 +10833,14 @@ def window_watch(handle):
 
 
 def api_error_text(e):
+    note_error("gemini", f"API error {e.code}: {e.message}")
     if e.code in (401, 403) or "API key" in str(e.message):
-        return f"That API key was rejected. Delete {KEY_FILE} and restart to enter a new one."
+        return "Gemini didn't accept your key. Open Settings, AI, and press Change next to Gemini API key."
     if e.code == 404:
-        return f"Model {MODEL} is not available to your key."
+        return "Your Gemini key can't use the model Ace needs. Open Settings, AI, and set Answers from to Claude."
     if e.code == 429:
-        return "Rate limit or quota reached. Wait a moment and try again."
-    return f"API error {e.code}: {e.message}"
+        return "Your Gemini key has hit its limit for now. Wait a minute, then try again."
+    return "Gemini had a problem just now. Try again in a minute."
 
 
 def screen_point(point, rect):
@@ -10545,7 +11142,7 @@ def signin_command(text):
             save_signins(signins)
         except Exception as error:
             log_error("saving a sign-in")
-            return f"I could not save that: {error}"
+            return why_failed(error, "save that sign-in")
         return (f"Saved the sign-in \"{name}\"" + (" (username and password)" if user else " (password)") + ". It is kept "
                 "encrypted on this PC and I type it for you when a job needs it; it is never sent to the AI. "
                 f"Say \"forget login for {name}\" to remove it.")
@@ -12248,7 +12845,8 @@ def run_task(task, hand_in_freely=False, context=""):
         summary = "Stopped: " + api_error_text(e)
     except Exception as e:
         log_error("task")
-        summary = f"Stopped: {type(e).__name__}: {e}"
+        REPORTER["job_error"] = type(e).__name__  # (for the report: the message below is written for people)
+        summary = "Stopped: " + why_failed(e, "finish that job", asked=True)
     finally:
         if not given_up():
             try:
@@ -12626,7 +13224,7 @@ def make_deck(request, png):
         events.put(("deck_failed", api_error_text(e)))
     except Exception as e:
         log_error("create")
-        events.put(("deck_failed", f"It could not be made: {type(e).__name__}: {e}"))
+        events.put(("deck_failed", why_failed(e, "make that file", asked=True)))
     finally:
         busy.clear()
 
@@ -12787,7 +13385,7 @@ def run_auto(rect):
         note = "Stopped: " + api_error_text(e)
     except Exception as e:
         log_error("auto run")
-        note = f"Stopped: {type(e).__name__}: {e}"
+        note = "Stopped: " + why_failed(e, "finish the page")
     if given_up():
         return  # it was ended without this thread, which has only now woken up
     busy.clear()
@@ -12843,7 +13441,9 @@ def setup_claude(only=None):
         except Exception as e:
             last = f"{type(e).__name__}: {e}"
         if not find_claude(fresh=True):
-            say("install", "failed", "The installer did not finish.\n" + last)
+            note_error("installing Claude Code", last)
+            say("install", "failed", why_failed(last, "install it", trouble(
+                "The installer did not finish.", "Check your internet, then press Install again.")))
             return False
         say("install", "done", "Claude Code is installed.")
         return True
@@ -12902,8 +13502,10 @@ def setup_claude(only=None):
             return True
         words = " ".join((answer or problem or f"exit code {code}").split())[-300:]
         if not claude_signed_in():
-            words = "you are not signed in yet. Press Sign in first."
-        say("test", "failed", "Claude did not answer: " + words)
+            words = "you are not signed in yet"
+        note_error("claude setup test", words)
+        say("test", "failed", why_failed(words, "test Claude", trouble("Claude did not answer.",
+                                                                     "Press Sign in again, then Test."), True))
         return False
 
     steps = {"install": install, "signin": signin, "test": test}
@@ -12913,7 +13515,7 @@ def setup_claude(only=None):
                 break
     except Exception as e:
         log_error("claude setup")
-        say("all", "failed", f"Setup stopped: {type(e).__name__}: {e}")
+        say("all", "failed", why_failed(e, "finish setting up", trouble("Setup stopped.", "Press that step again.")))
     finally:
         say("all", "finished")
 
@@ -13026,8 +13628,8 @@ def limit_line(told=True):
     if LIMIT["told"] == LIMIT["until"] or not told:
         return f"Claude is out until {when}."
     LIMIT["told"] = LIMIT["until"]
-    return (f"Your Claude plan has run out for now. It is back at {when}. Quick things still work until then: apps, "
-            "volume, timers, reminders and the TV.")
+    return (f"Your Claude plan has run out for now. It is back at {when}, and until then apps, volume, timers, reminders "
+            "and the TV still work.")
 
 
 def limit_stop(task, summary):
@@ -13568,7 +14170,7 @@ def ask_claude(png, follow=None):
     at the screenshot. Returns (worked, answer or what went wrong); the answer is None when it has
     already been shown, piece by piece, as Claude wrote it."""
     if not find_claude():
-        return False, "Claude Code is not installed on this PC. Settings > Claude Code > Test shows how to set it up."
+        return False, trouble("Claude Code is not installed on this PC.", SIGN_IN_HELP)
     try:
         held = {"text": "", "shown": False}
 
@@ -13591,15 +14193,20 @@ def ask_claude(png, follow=None):
             if search_words(answer):
                 answer = "Could not look this up just now. Try again in a moment."
     except subprocess.TimeoutExpired:
-        return False, "Claude Code took longer than two and a half minutes, so it was stopped."
+        return False, trouble("Claude took too long, so I stopped waiting.", "Try again in a moment.")
     except Exception as e:
         log_error("claude")
-        return False, f"Claude Code could not be run: {type(e).__name__}: {e}"
+        return False, why_failed(e, "start Claude Code", trouble(
+            "I couldn't start Claude Code.", "Open Settings, AI, and press Test next to Claude Code."), True)
     if code == 0 and answer:
         add_usage("claude")
         return True, None if held["shown"] else answer
     detail = " ".join((answer or problem or f"exit code {code}").split())[-260:]
-    return False, f"Claude Code did not answer ({detail}). Settings > Claude Code > Test checks the sign-in."
+    note_error("claude", detail)
+    if limited():
+        return False, ""  # (ask_any says the plan has run out, in full the first time)
+    return False, why_failed(detail, "get an answer", trouble("Claude did not answer.",
+                                                              "Open Settings, AI, and press Test next to Claude Code."), True)
 
 
 def test_claude():
@@ -13630,13 +14237,12 @@ def test_claude():
                 "Answers, co-work and Create will use it."], None)))
         else:
             detail = " ".join((answer or problem or f"exit code {code}").split())[-500:]
+            note_error("claude test", detail)
             events.put(("claude_test", (False, "Claude Code is installed but did not answer", [
-                f"Found at {program}", f"What it said: {detail}",
-                "Most often this means it is not signed in. In Settings press Set up next to \"Sign in with "
-                "Claude\"."], None)))
+                why_failed(detail, "test Claude", trouble("It is most often the sign-in.", SIGN_IN_HELP), True)], None)))
     except Exception as e:
         log_error("claude test")
-        events.put(("claude_test", (False, "The test itself failed", [f"{type(e).__name__}: {e}"], None)))
+        events.put(("claude_test", (False, "The test itself failed", [why_failed(e, "test Claude", asked=True)], None)))
     finally:
         busy.clear()
 
@@ -13656,15 +14262,14 @@ def ask_any(png, follow=None, only=None):
                 return
             result = limit_line() if limited() else result
             if order == "claude" or not api_key:
-                extra = "" if order == "claude" else "\n\nThere is no Gemini API key to fall back on. Add one in Settings."
-                events.put(("error", result + extra))
+                events.put(("error", result))
                 return
             skipped = result
             events.put(("auto_note", "Claude did not answer, using Gemini"))
         worked, who = ask_gemini(png, follow), "gemini"
     except Exception as e:
         log_error("answer")
-        events.put(("error", f"{type(e).__name__}: {e}"))
+        events.put(("error", why_failed(e, "answer that", asked=order != "gemini")))
     finally:
         busy.clear()
         if worked:
@@ -13723,12 +14328,13 @@ def ask_gemini(png, follow=None):
                 time.sleep(2)
         count_gemini(last)
         if not got_text:
-            events.put(("error", "The model returned no answer for this screen."))
+            events.put(("error", trouble("I got no answer for this screen.", "Press the answer hotkey again.")))
         return got_text
     except errors.APIError as e:
         events.put(("error", api_error_text(e)))
     except Exception as e:  # missing key, no connection, anything else
-        events.put(("error", f"{type(e).__name__}: {e}"))
+        log_error("gemini")
+        events.put(("error", why_failed(e, "answer that")))
     finally:
         busy.clear()
     return False
@@ -13809,7 +14415,7 @@ def guide_worker(question, steps, rect):
                                    "rect": rect, "who": who}))
     except Exception as e:
         log_error("show me")
-        events.put(("guide_step", {"say": f"Could not look at the screen: {type(e).__name__}: {e}", "point": None,
+        events.put(("guide_step", {"say": why_failed(e, "look at your screen", asked=True), "point": None,
                                    "done": True, "rect": rect, "who": None}))
 
 
@@ -14882,7 +15488,7 @@ def phone_session(device):
             change_phones(lambda data: [phone.update(fails=0, last=time.time()) for phone in data["phones"] if phone["id"] == device["id"]])
             PORTAL.update(inside=True, looking=True, point=None, device=device["id"], aloud=False)
         link.first(t="in", rel={"e": link.me, "got": link.got}, pc=os.environ.get("COMPUTERNAME") or "your PC", screens=len(portal_screens()), working=auto_running,
-                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True, restart=True)
+                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True, restart=True, wake=door_wanted())
         link.admit(rel)
         if not fresh:
             return
@@ -15120,7 +15726,8 @@ def phone_words(data):
     thirty second window is looked at as there is sound, which is most of the time it takes."""
     try:
         if not speech_ready():
-            portal_tell(t="note", text="This PC does not have its speech files yet, so please type for now.")
+            portal_tell(t="note", text=trouble("This PC can't hear you yet: " + (speech_so_far() or "its voice files aren't here") + ".",
+                                               "Type it for now."))
             return ""
         packed = io.BytesIO()
         with wave.open(packed, "wb") as sound:
@@ -15146,6 +15753,7 @@ def phone_words(data):
         return " ".join(re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", words or "").split())
     except Exception:
         log_error("speech from the phone")
+        portal_tell(t="note", text=trouble("Your PC couldn't make that out.", "Say it again, or type it."))
         return ""
 
 
@@ -15395,6 +16003,368 @@ def clip_to_phone():
         portal_tell(t="note", text=why)
 
 
+# ----- the door: a small helper that stays when Ace is closed or has crashed. When a phone that was connected here
+# knocks, it starts Ace, and it does nothing else. It never talks to the phone: Ace checks the PIN as always.
+ACE_MUTEX, DOOR_MUTEX = "Local\\AceRunning", "Local\\AceDoor"  # Windows takes these away when their program ends
+# seconds: how long Ace must be gone (a restart for an update is not "closed"), between looks, between two starts,
+# for a start to lead to a running Ace, how long that Ace must stay to count, the rest after three that did not, how
+# long the program may be missing, and after a Quit: when it first looks for the phone page that was open, and how long
+# a phone that never stopped knocking is left unheard
+DOOR_TIMES = {"grace": 10, "look": 8, "gap": 60, "wait": 40, "settle": 60, "rest": 600, "missing": 120, "peek": 5,
+              "hush": 180}
+DOOR = {"ok": False, "mutex": None, "tried": ("", 0.0)}
+
+DOOR_SOURCE = r"""# Ace's helper for your phone. While Ace is closed it asks the relay now and then whether one of
+# this PC's phones is knocking, and if so it opens Ace. It does nothing else. Ace writes this file; do not edit it.
+import ctypes, hashlib, hmac, json, os, subprocess, sys, time, urllib.request
+from ctypes import wintypes
+
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateMutexW.restype = kernel.OpenMutexW.restype = wintypes.HANDLE
+kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def there(name):
+    handle = kernel.OpenMutexW(0x00100000, False, name)
+    if handle:
+        kernel.CloseHandle(handle)
+        return True
+    return ctypes.get_last_error() == 5  # there, but not ours to open
+
+
+class Blob(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
+
+
+def unseal(data):
+    buffer = ctypes.create_string_buffer(data, len(data))
+    source, out = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))), Blob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError("could not open")
+    try:
+        return ctypes.string_at(out.data, out.size)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(out.data, ctypes.c_void_p))
+
+
+def room(key):  # the same as Ace's derive(key, b"ace room", 16): HKDF with SHA-256 and no salt
+    middle = hmac.new(bytes(32), bytes.fromhex(key), hashlib.sha256).digest()
+    return hmac.new(middle, b"ace room", hashlib.sha256).digest()[:16].hex()
+
+
+def phones(data):  # only the rooms are kept, never a key
+    found = []
+    for phone in json.loads(unseal(data).decode("utf-8"))["phones"]:
+        until = phone["added"] + 86400 if phone.get("fresh") and not phone["last"] else float("inf")
+        found += [(room(key), until) for key in (phone["key"], phone.get("next")) if key]
+    return found
+
+
+def knocked(url, rooms):  # which of these rooms have a phone knocking
+    with urllib.request.urlopen(url + "/api/ws?look=" + ",".join(rooms), timeout=12) as reply:
+        knock = json.loads(reply.read(65536).decode("utf-8")).get("knock")
+    return {one for one in rooms if isinstance(knock, list) and one in knock}
+
+
+def main():
+    conf = json.loads(read(sys.argv[1]).decode("utf-8"))
+    stamp, times = conf["stamp"].encode("ascii"), conf["times"]
+
+    def newest():
+        return read(conf["stamp_file"]) == stamp
+
+    mine = kernel.CreateMutexW(None, False, conf["door_mutex"])
+    end = time.monotonic() + 15  # (every wait is by this clock: setting the PC's clock must not stop the door)
+    while kernel.WaitForSingleObject(mine, 500) not in (0, 0x80):  # one door only: an older one is on its way out
+        if not newest() or (read(conf["running_file"]) or b"").split()[:1] == [stamp] or time.monotonic() > end:
+            return
+    with open(conf["running_file"], "wb") as f:
+        f.write(stamp + b" %d" % os.getpid())
+    settings = {"portal": True, "phone_opens": True, "safe": False}
+    seen, known, gone, missing, up, trial, failed = {}, [], None, None, None, None, 0
+    look = started = rest = quit_at = float("-inf")
+    hushed = set()  # rooms that were still knocking when the user quit Ace: an open phone page, not a new call
+
+    def changed(path):
+        try:
+            info = os.stat(path)
+            mark = (info.st_mtime_ns, info.st_size)
+        except OSError:
+            mark = None
+        if seen.get(path, 0) == mark:
+            return False
+        seen[path] = mark
+        return True
+
+    def wanted():
+        nonlocal known
+        if not newest():
+            return False
+        try:
+            if changed(conf["settings"]):
+                saved = json.loads(read(conf["settings"]).decode("utf-8"))
+                settings.update({name: saved[name] for name in settings if isinstance(saved.get(name), bool)})
+            if changed(conf["phones"]):
+                data = read(conf["phones"])
+                known = [] if data is None else phones(data)
+        except Exception:
+            seen.clear()  # half written: look again shortly, and go by what was known
+            return True
+        return settings["portal"] and settings["phone_opens"] and not settings["safe"] and bool(known)
+
+    while wanted():
+        time.sleep(times.get("tick", 1))
+        now = time.monotonic()
+        if there(conf["ace_mutex"]):
+            gone, hushed = None, set()
+            up = now if up is None else up
+            if now - up >= times["settle"]:  # only now was a start a good one: an Ace can die on its way up
+                trial, failed = None, 0
+            continue
+        up = None
+        if os.path.exists(conf["quit_file"]):  # the user quit Ace, so it did not fail to start
+            hushed, quit_at, trial, failed = {one for one, until in known}, now, None, 0
+            try:
+                os.remove(conf["quit_file"])
+            except OSError:
+                pass
+        gone = now if gone is None else gone
+        if trial is not None and now - gone >= times["grace"]:  # it was started and did not stay
+            trial, failed = None, failed + 1
+            if failed >= 3:
+                rest, failed = now + times["rest"], 0
+        if not all(os.path.exists(path) for path in conf["needs"]):  # being updated, or taken off the PC
+            missing = now if missing is None else missing
+            if now - missing > times["missing"]:
+                return
+            continue
+        missing = None
+        due = now - gone >= times["grace"] and now >= rest and now - started >= times["gap"]  # may Ace be started?
+        if now < look or not (due or hushed and now - gone >= times["peek"]):
+            continue
+        look = now + times["look"]
+        rooms = [one for one, until in known if time.time() < until]  # (a date, so the PC's clock is right here)
+        try:
+            if not rooms:
+                continue
+            knocking = knocked(conf["url"], rooms)
+        except Exception:
+            continue  # the relay is down or answers nonsense
+        if now - quit_at < times["hush"]:
+            hushed &= knocking  # a phone that was quiet for one look is heard again
+            knocking -= hushed
+        if not due or not knocking or there(conf["ace_mutex"]) or not wanted():
+            continue
+        started = trial = time.monotonic()
+        try:
+            subprocess.Popen(conf["command"], cwd=conf["cwd"], env=dict(os.environ, ACE_BY_PHONE="1"),
+                             close_fds=True, creationflags=0x00000008 | 0x00000200)
+            while time.monotonic() - started < times["wait"] and not there(conf["ace_mutex"]) and newest():
+                time.sleep(times.get("tick", 1))
+        except OSError:
+            pass
+
+main()
+"""
+
+
+DOOR_NOTE = r"""# The few words left on screen for a moment after Ace was quit. Ace itself has ended by then.
+import ctypes, json, sys, tkinter as tk
+how = json.loads(sys.argv[1])
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except (AttributeError, OSError):
+    ctypes.windll.user32.SetProcessDPIAware()
+root = tk.Tk()
+root.withdraw()
+root.tk.call("tk", "scaling", how["scaling"])
+note = tk.Toplevel(root, bg=how["bg"])
+note.title("Ace is closed")
+note.overrideredirect(True)
+note.attributes("-topmost", True)
+note.attributes("-alpha", 0.97)
+tk.Label(note, text=how["text"], font=how["font"], bg=how["bg"], fg=how["fg"], justify="center").pack(
+    padx=how["pad"][0], pady=how["pad"][1])
+note.update_idletasks()
+width, height, (left, top, right, bottom), r = note.winfo_reqwidth(), note.winfo_reqheight(), how["screen"], how["round"]
+note.geometry(f"+{(left + right - width) // 2}+{(top + bottom - height) // 2}")
+note.update()
+region = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, r, r)
+ctypes.windll.user32.SetWindowRgn(ctypes.windll.user32.GetAncestor(note.winfo_id(), 2), region, 1)
+root.after(how["ms"], root.destroy)
+root.mainloop()
+"""
+
+
+def ace_mark():
+    """Say that Ace is running, for the door: a mutex that Windows takes away when Ace ends, however it ends."""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    DOOR["mutex"] = kernel.CreateMutexW(None, False, ACE_MUTEX)
+    try:
+        (DATA_DIR / "door.quit").unlink(missing_ok=True)  # an earlier Quit is over: a crash from now on is a crash
+    except OSError:
+        pass
+
+
+def door_running():
+    """Is a door there at all?"""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenMutexW(0x00100000, False, DOOR_MUTEX)
+    if handle:
+        kernel.CloseHandle(handle)
+    return bool(handle) or ctypes.get_last_error() == 5
+
+
+def door_wanted():
+    """Should the door be there? Only with the portal and its own switch on, not in safe mode, and a phone connected."""
+    return bool(options["portal"] and options["phone_opens"] and not options["safe"] and not getattr(sys, "frozen", False)
+                and phone_rooms())
+
+
+def door_python():
+    """The program the door runs with. An installed Ace gets a small copy of its own Python next to the runtime, so
+    that a door left running never holds a file that an update of the program has to replace. It is named Ace.exe and
+    lies under ScreenAnswer, so the uninstaller that is already on people's PCs ends it and removes it."""
+    import shutil
+    exe, local = Path(sys.executable), os.environ.get("LOCALAPPDATA", "")
+    home, runtime = exe.parent, Path(local) / "ScreenAnswer" / "runtime"
+    if not local or not str(home).lower().startswith(str(runtime).lower() + os.sep):
+        return exe  # not an installed copy
+    mark = sys.version + "".join(f" {path.stat().st_size}" for path in [exe] + sorted(home.glob("python*.dll")))
+    folder = runtime.parent / "door" / hashlib.sha256(mark.encode("utf-8")).hexdigest()[:10]
+    if (folder / "Ace.exe").exists():
+        return folder / "Ace.exe"
+    part = folder.with_name(folder.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+    files = list(home.glob("*.dll")) + list((home / "Lib").glob("*.py"))
+    for pattern in ("_ctypes.pyd", "_socket.pyd", "_ssl.pyd", "_hashlib.pyd", "select.pyd", "unicodedata.pyd",
+                    "libffi*.dll", "libssl*.dll", "libcrypto*.dll"):
+        files += (home / "DLLs").glob(pattern)
+    for package in ("collections", "ctypes", "email", "encodings", "http", "importlib", "json", "re", "urllib"):
+        files += (home / "Lib" / package).rglob("*.py")
+    for path in files:
+        target = part / path.relative_to(home)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+    shutil.copyfile(exe, part / "Ace.exe")  # last: its being there means the copy is whole
+    shutil.rmtree(folder, ignore_errors=True)
+    os.replace(part, folder)
+    return folder / "Ace.exe"
+
+
+def door_tend():
+    """Keep the door as it should be: there, and this version's, when it is wanted; gone when it is not."""
+    stamp_file, running_file = DATA_DIR / "door.stamp", DATA_DIR / "door.running"
+
+    def put(path, text):
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                return
+        except OSError:
+            pass
+        path.write_text(text, encoding="utf-8")
+
+    if not door_wanted():
+        DOOR["ok"], DOOR["tried"] = False, ("", 0.0)
+        if stamp_file.exists():
+            put(stamp_file, "off")
+        return
+    python, script = door_python(), os.path.abspath(sys.argv[0])
+    needs = [sys.executable, script]
+    if python != Path(sys.executable):  # the runtime's version file is written last when an update unpacks it
+        needs.append(str(Path(os.environ["LOCALAPPDATA"]) / "ScreenAnswer" / "runtime" / "version.txt"))
+    conf = {"url": PORTAL_URL, "command": startup_command(), "cwd": os.path.dirname(script), "needs": needs,
+            "settings": str(SETTINGS_FILE), "phones": str(PORTAL_FILE), "stamp_file": str(stamp_file),
+            "running_file": str(running_file), "quit_file": str(DATA_DIR / "door.quit"),
+            "ace_mutex": ACE_MUTEX, "door_mutex": DOOR_MUTEX, "times": DOOR_TIMES,
+            "version": APP_VERSION}
+    stamp = hashlib.sha256((DOOR_SOURCE + str(python) + json.dumps(conf)).encode("utf-8")).hexdigest()[:16]
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    put(DATA_DIR / "door.py", DOOR_SOURCE)
+    put(DATA_DIR / "door.json", json.dumps(dict(conf, stamp=stamp)))
+    put(stamp_file, stamp)
+    try:
+        current = running_file.read_text(encoding="utf-8").split()[0] == stamp
+    except (OSError, IndexError):
+        current = False
+    if current and door_running():
+        DOOR["ok"] = True
+        if python != Path(sys.executable):  # copies made for an earlier Python are done with
+            import shutil
+            for old in python.parent.parent.iterdir():
+                if old != python.parent:
+                    shutil.rmtree(old, ignore_errors=True)
+        return
+    if DOOR["tried"][0] == stamp and time.monotonic() - DOOR["tried"][1] < 60:
+        return
+    DOOR["tried"] = (stamp, time.monotonic())
+    running_file.unlink(missing_ok=True)
+    command = [str(python), "-I", "-S", str(DATA_DIR / "door.py"), str(DATA_DIR / "door.json")]
+    # its own process, with no window and nothing of Ace's, so that closing Ace does not close it
+    how = dict(cwd=str(DATA_DIR), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    try:
+        subprocess.Popen(command, creationflags=0x00000008 | 0x00000200 | 0x01000000, **how)  # out of any job too
+    except OSError:  # a job that does not let go
+        subprocess.Popen(command, creationflags=0x00000008 | 0x00000200, **how)
+    DOOR["ok"] = True
+
+
+def door_watch():
+    """Worker thread: a few seconds after a switch is flipped or a phone comes or goes, the door follows."""
+    while True:
+        try:
+            door_tend()
+        except Exception:
+            DOOR["ok"] = False
+            log_error("the helper for the phone")
+            time.sleep(60)
+        time.sleep(3)
+
+
+def door_quit(box):
+    """Ace is being quit. When the phone can still open it: leave the door a mark, so that a phone page that is open
+    now does not open Ace straight back, tell that page, and leave a few words on screen. They are shown by a small
+    program of their own, so that nothing waits for them: Ace stops at once, as Quit always has."""
+    try:
+        if not door_wanted():
+            return
+        # A timer that is still waiting can keep the program going for some seconds after its window has gone. Nothing
+        # may go on acting in them, and no new phone may be taken in, or the page that is open would find this Ace again.
+        box.stop_task()
+        PORTAL["quit"] = True
+        (DATA_DIR / "door.quit").write_bytes(b"")
+        link = PORTAL["link"]
+        if link:
+            if link.open:
+                link.note(t="bye", text="Ace was closed on your PC.")
+                end = time.monotonic() + 1
+                while not link.out.empty() and time.monotonic() < end:
+                    time.sleep(0.02)
+                time.sleep(0.2)
+            link.end()
+        if not (DOOR["ok"] and door_running()):
+            return
+        how = {"text": "Ace is closed. Your phone can still open it.\nTo stop that: Settings, Phone.", "ms": 4000,
+               "font": list(box.fonts["label"]), "scaling": float(box.root.tk.call("tk", "scaling")), "bg": BLACK,
+               "fg": WHITE, "pad": [px(26), px(18)], "round": px(16), "screen": list(home_screen())}
+        subprocess.Popen([sys.executable, "-I", "-c", DOOR_NOTE, json.dumps(how)], cwd=str(DATA_DIR), close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=0x00000008 | 0x00000200)
+    except Exception:
+        log_error("saying that the phone can still open Ace")
+
 def portal_loop():
     """Worker thread: while the portal is on, ask the relay now and then whether one of this PC's phones is at
     the door. Nothing on the web can open a connection to this PC; it is always this PC that goes and looks."""
@@ -15402,6 +16372,8 @@ def portal_loop():
     while True:
         phone_look.wait(wait)
         phone_look.clear()
+        if PORTAL.get("quit"):
+            return
         now = time.time()  # just buzzed, or it was here a moment ago: it is likely on its way (back)
         wait = 2.0 if now - PORTAL.get("buzzed", 0.0) < 60 else 2.5 if now - PORTAL.get("left", 0.0) < 300 else 7.0
         try:
@@ -15499,6 +16471,235 @@ def game_room():
         log_error("making room for a game")
 
 
+# ----- one clear status: one word for what Ace is doing, in one colour, on the pill, the label, the call window and the chat.
+# ----- and no silent failures: what happened and what to do next, in plain words.
+
+STATE_COLOURS = {"Needs you": "#f2b843", "Listening": "#3fdc7f", "Thinking": "#5ec8e5", "Talking": "#c08bff",
+                 "Working": "#ff9a4d", "Muted": "#8f8c84", "Not listening": "#ff6b62"}
+STILL_BUSY = "I'm still on the last one. Try again when it's done."
+MIC_HELP = "Plug one in, and in Windows Settings, Privacy, Microphone, let desktop apps use it."
+SIGN_IN_HELP = "Open Settings, AI, and press Set up next to Sign in with Claude."
+
+
+def voice_out():
+    """Is Ace's voice playing on this PC at this very moment?"""
+    try:
+        return speaking is not None and speaking.poll() is None
+    except Exception:
+        return False
+
+
+def deaf_reason():
+    """Why Ace is not listening although it is meant to be, in a few words, or "" when nothing is wrong."""
+    if options["wake"] and options["safe"]:
+        return "safe mode"
+    why = wake_trouble() if options["wake"] else ""
+    if why:
+        return "no microphone" if re.search(r"microphone|recording|audio (device|input)", why, re.I) else "the listener stopped"
+    return "Claude plan used up" if limited() else ""
+
+
+def ace_state(box):
+    """The one word for what Ace is doing now, worked out from the real flags, as (word, colour, detail). The word is ""
+    when there is nothing to say. Every place that shows a status takes it from here, so they can never disagree."""
+    call, out = CALL["on"], voice_out()
+    talking = out or ace_talking()
+    job = auto_running or busy.is_set() and box.deck_to_chat
+    word, detail = "", ""
+    if box.chat_waiting in ("ask", "confirm") or READBACK["words"] and time.time() - READBACK["at"] < 60:
+        word = "Needs you"
+    elif (box.listening and not box.words_coming and not out) or (call and not CALL["muted"] and not talking and user_talking()):
+        word = "Listening"
+    elif (box.words_coming or busy.is_set() and not job and box.pill_text == "Ace" or call and box.call_thinking
+          or any(key[0] in ("chat", "phone") for key in list(SLOW_ASKS))):
+        word = "Thinking"
+    elif talking:
+        word = "Talking"
+    elif box.pending_submit and not job and (box.expanded or not notch_mode) and box.submit_chip.winfo_viewable():
+        word = "Needs you"  # only while the Submit button is on screen: one left unpressed must not hide the rest
+    elif job or box.pill_text != "Ace":
+        word = "Working"
+        run = box.chat_run if auto_running or box.deck_to_chat else None
+        if box.pill_text != "Ace":
+            detail = re.sub(r"  \S  .* stops$|^Ace: ", "", box.pill_text)
+        elif run and run.get("state") == "working":
+            detail = str(run.get("now") or (run.get("steps") or [""])[-1])
+    elif call:
+        word = "Muted" if CALL["muted"] else "Listening"
+    else:
+        detail = deaf_reason()
+        word = "Not listening" if detail else ""
+    return word, STATE_COLOURS.get(word), detail.rstrip(". ")
+
+
+def pill_words(box, title):
+    """What the pill says, as (words, colour): the state when there is one, else the title it was given."""
+    word, colour, detail = ace_state(box)
+    if not word or box.expanded and title and word in ("Muted", "Not listening"):
+        return title, SOFT
+    if word == "Not listening":
+        word += ": " + detail
+    elif word == "Working" and detail and not (browser and getattr(browser, "real", False) and box.pill_text == "Ace"):
+        # (on the real screen a job's step would make the pill wide enough to sit over what is to be clicked)
+        word += ": " + (detail if len(detail) <= 34 else detail[:32].rstrip() + chr(0x2026))
+    if auto_running and box.pill_text != "Ace":
+        word += f"  {chr(0xB7)}  {hotkey_name('auto')} stops"
+    return word, colour
+
+
+def state_dot(box, usual):
+    """The colour of the mark on the pill: the state's, breathing while it thinks or works."""
+    word, colour, _ = ace_state(box)
+    if not word or time.time() < box.flash_until:
+        return usual
+    if word in ("Thinking", "Working"):
+        return blend(FAINT, colour, round((math.sin(time.time() * 5) + 1) * 6) / 12)
+    return colour
+
+
+def state_hud(box):
+    """Put the state's word on top of the small label, when that label is up."""
+    hud = getattr(box, "hud", None)
+    if not hud:
+        return
+    word, colour, _ = ace_state(box)
+    colour = colour or BLACK
+    if box.hud_state.cget("text") == word and box.hud_state.cget("fg") == colour:
+        return
+    box.hud_state.configure(text=word, fg=colour)
+    if word:
+        box.hud_state.pack(fill="x", before=box.hud_label)
+    else:
+        box.hud_state.pack_forget()
+    hud.update_idletasks()
+    left, top, right, _ = home_screen()
+    hud.geometry(f"+{(left + right - hud.winfo_reqwidth()) // 2}+{top + px(40)}")
+    box.rounded(hud)
+
+
+def state_tick(box):
+    """Window thread, many times a second: bring every place that shows the state up to date. Each is only
+    redrawn when what it says is no longer right, so this costs next to nothing."""
+    word, colour, detail = ace_state(box)
+    words, shade = pill_words(box, box.title_base)
+    if box.grip.cget("text") != words and words or box.grip.cget("fg") != shade or bool(words) != bool(box.grip.winfo_manager()):
+        box.set_title(box.title_base)
+        if notch_mode and not box.expanded and box.root.winfo_viewable():
+            box.glide()
+    state_hud(box)
+    if getattr(box, "call_panel", None):
+        line = word + box.call_extra
+        if box.call_state.cget("text") != line or box.call_state.cget("fg") != (colour or WHITE):
+            box.call_state.configure(text=line, fg=colour or WHITE)
+    if box.side_state.cget("text") != word:
+        box.side_state.configure(text=word, fg=colour or BLACK)
+        if box.side_open and not box.chat_panel and box.chat_run and box.chat_run.get("state") == "working":
+            where = box.chat_text.yview()
+            box.show_chat()
+            if where[1] < 0.99:  # they had scrolled up to read: leave them there
+                box.chat_text.yview_moveto(where[0])
+    if not notch_mode and box.pill_text == "Ace" and not box.status_held:  # box style, box maybe put away: a small label says it
+        show = word not in ("", "Muted", "Not listening") and not (GAME["on"] or box.side_open or box.root.winfo_viewable()
+                                                                  or getattr(box, "call_panel", None))
+        if show and (box.status_label.cget("text") != word or not box.status.winfo_viewable()):
+            box.status_label.configure(text=word, fg=colour)
+            box.status.update_idletasks()
+            left, top, right, _ = home_screen()
+            box.status.geometry(f"+{(left + right - box.status.winfo_reqwidth()) // 2}+{top}")
+            box.status.deiconify()
+            box.status_ours = True
+        elif not show and box.status_ours:
+            box.status_ours = False
+            box.status.withdraw()
+
+
+def trouble(what, next_step):
+    """A failure as the user is told it: what happened, then what to do next."""
+    return f"{what} {next_step}".strip()
+
+
+def note_error(where, detail):
+    """Put the technical words of a failure in error.log: they are never shown."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(ERROR_LOG, "a", encoding="utf-8") as record:
+            record.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION}  {where}\n{hide_secrets(str(detail))[:2000]}\n\n")
+    except Exception:
+        pass
+
+
+def why_failed(problem, doing="do that", other=None, asked=False):
+    """A sentence or two for a failure, from an error or the words a program gave back: the likely reason and what to
+    do. other is said when none of the known reasons fits. asked: it was a request to Claude, so a used-up plan can be why."""
+    told = f"{type(problem).__name__}: {problem}" if isinstance(problem, BaseException) else str(problem)
+    low = told.lower()
+    code, win = getattr(problem, "errno", None), getattr(problem, "winerror", None)
+    ai = "Gemini" if provider == "gemini" else "Claude"
+    offline = trouble("I can't reach the internet.", "Check your Wi-Fi or cable, then try again.")
+    if code == 28 or win in (39, 112) or re.search(r"no space left|not enough (disk )?space|enospc|disk (is )?full", low):
+        return trouble("Your drive is full.", "Free some space, then try again.")
+    if isinstance(problem, PermissionError) or win in (32, 33) or re.search(r"used by another process|permissionerror|eacces", low):
+        return trouble("A file I need is open in another program, or locked.", "Close it, then try again.")
+    if re.search(r"not logged in|please run /login|invalid api key|authentication_error|oauth token|not signed in", low):
+        return trouble("Claude isn't signed in.", SIGN_IN_HELP)
+    if re.search(r"claude code is not installed|claude code is not set up", low) or (
+            isinstance(problem, FileNotFoundError) and provider != "gemini" and not find_claude()):
+        return trouble("Claude Code isn't installed.", SIGN_IN_HELP)
+    if re.search(r"extension (is not connected|lost its connection)|browser did not answer", low):
+        return trouble("The browser add-on disconnected.", "Open your browser and try again.")
+    if re.search(r"microphone", low):
+        return trouble("I can't use your microphone.", MIC_HELP)
+    if isinstance(problem, urllib.error.URLError) and not isinstance(problem, urllib.error.HTTPError) or re.search(
+            r"getaddrinfo|11001|enotfound|econn(refused|reset|aborted)|connection ?(error|refused|reset)|connecterror|"
+            r"unable to connect|network is unreachable|fetch failed|urlopen error|name resolution|failed to connect", low):
+        return offline
+    if re.search(r"overloaded|\b529\b|\b503\b|internal server error", low):
+        return trouble(f"{ai} is very busy right now.", "Try again in a minute.")
+    if asked and provider != "gemini" and limited():
+        return limit_line()
+    late = isinstance(problem, TimeoutError) or bool(re.search(r"timed? ?out|timeoutexpired|no reply within", low))
+    # A worker thread can wait a few seconds to tell a dead connection from a slow answer; the window cannot.
+    if threading.current_thread() is not threading.main_thread() and not internet_up():
+        return offline
+    if late:
+        return trouble(f"{ai} took too long to answer.", "Try again in a moment.")
+    return other or trouble(f"I couldn't {doing}.", "Try again, or make a problem report in Settings, Startup.")
+
+
+def speech_so_far():
+    """How far the voice files are, as words to put in a sentence, or "" once they are here."""
+    if speech_ready():
+        return ""
+    found = re.search(r"\d+%", speech_state["note"])
+    return f"my voice files are still downloading ({found[0]})" if found else ""
+
+
+def hear_failed_words(problem):
+    """What to say when the Talk key's listening failed."""
+    if isinstance(problem, RuntimeError) and "microphone" in str(problem).lower():
+        return str(problem)
+    if speech_so_far():
+        return trouble(f"I couldn't make that out while {speech_so_far()}.", "Try again when they're in.")
+    return why_failed(problem, "hear you", trouble("I couldn't make that out.", f"Press {hotkey_name('talk')} and try again."))
+
+
+def hud_trouble(box, words, seconds=8):
+    """Window thread: say on the small label why something asked for with a key or a button did not happen."""
+    box.voice_hud(words)
+    box.root.after(seconds * 1000, lambda: box.listening or box.voice_hud())
+
+
+def callback_trouble(box, kind, value, trace):
+    """A button or key whose work failed on a full drive or a locked file says so; anything else is only logged."""
+    log_error("window callback")
+    if isinstance(value, OSError) and time.time() - getattr(box, "told_callback", 0.0) > 60:
+        box.told_callback = time.time()
+        try:
+            hud_trouble(box, why_failed(value, "save that"))
+        except Exception:
+            log_error("saying what failed")
+
+
 class AnswerBox:
     WIDTH, HEIGHT, MARGIN = 420, 280, 24  # HEIGHT is the box style's; the notch fits its content
     PILL_WIDTH, PILL_HEIGHT, RADIUS = 88, 22, 16
@@ -15514,7 +16715,7 @@ class AnswerBox:
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", options["opacity"] / 100)
         self.root.configure(bg=BLACK)
-        self.root.report_callback_exception = lambda *_: log_error("window callback")
+        self.root.report_callback_exception = lambda *failed: callback_trouble(self, *failed)
         # Size everything for the screen the app starts on. Text sizes are in points, which Tk turns
         # into pixels with its own scale factor; raising that factor makes all text larger. Fixed
         # sizes go through px(), and the sizes named at the top of this class are scaled here once.
@@ -15661,6 +16862,8 @@ class AnswerBox:
         self.side_grip = tk.Label(self.side_bar, text="drag to move", font=self.fonts["small"], bg=BLACK, fg=FAINT,
                                   cursor="fleur")
         self.side_grip.pack(side="left", padx=(px(10), 0))
+        self.side_state = tk.Label(self.side_bar, font=self.fonts["title"], bg=BLACK)  # the one status, as on the pill
+        self.side_state.pack(side="left", padx=(px(8), 0))
         close = tk.Label(self.side_bar, text=chr(0x2715),
                          font=self.fonts["label"], bg=BLACK, fg=MUTED, cursor="hand2", padx=px(14))
         close.pack(side="right", fill="y")
@@ -16039,14 +17242,15 @@ class AnswerBox:
     def start_slides(self, request):
         """Photograph the screen (it may show the assignment) and hand the request to the file writer."""
         if busy.is_set() or self.rebinding:
-            return
+            return None if self.rebinding else hud_trouble(self, STILL_BUSY, 4)
         if not api_key and not (provider != "gemini" and find_claude()):
             self.set_text("Create needs either Claude set up (Settings, Sign in with Claude) or a Gemini API key.", "error")
             return
         try:
             png, _ = self.without_chat(lambda: capture_png(self.work_area()))  # the screen the chat is on
         except Exception as e:
-            self.set_text(f"The screen could not be captured: {type(e).__name__}: {e}", "error")
+            log_error("the screen, for Create")
+            self.set_text(trouble("I couldn't take a picture of your screen.", "Unlock the PC, then try again."), "error")
             return
         busy.set()
         self.auto_rect = monitor_under_mouse()
@@ -16075,7 +17279,7 @@ class AnswerBox:
     def open_quick(self, near=None):
         """The "show me" hotkey: a small box to ask in, right where the mouse is."""
         if busy.is_set() or self.rebinding:
-            return
+            return None if self.rebinding else hud_trouble(self, STILL_BUSY, 4)
         if getattr(self, "guide", None):
             self.stop_guide()
         self.close_quick()
@@ -16340,8 +17544,11 @@ class AnswerBox:
                     continue
                 say("end", item["text"] + "\n", "bad" if item.get("bad") else "reply")
             else:  # a job: its plan as a checklist, then the last few steps
-                say("end", "Co-work\n", "who")
                 working = item["state"] == "working"
+                word, colour, _ = ace_state(self) if working and item is self.chat_run else ("", None, "")
+                page.tag_configure("state", foreground=colour or SOFT, font=self.fonts["title"])
+                say("end", "Co-work", "who")
+                say("end", f"  {chr(0xB7)}  {word}\n" if word else "\n", "state" if word else "who")
                 for number, line in enumerate(item["plan"]):
                     if number < item["done"]:
                         say("end", f"{tick}  {line}\n", "done")
@@ -16545,6 +17752,7 @@ class AnswerBox:
             path.unlink(missing_ok=True)
         except OSError:
             log_error("deleting a chat")
+            hud_trouble(self, why_failed(sys.exc_info()[1], "delete that chat"))
         if path.stem == self.chat_id and not busy.is_set():
             self.chat_log, self.chat_run, self.chat_id, self.chat_panel = [], None, None, None
             self.chat_recap, self.recap_upto, self.recapping = "", 0, False
@@ -16676,7 +17884,8 @@ class AnswerBox:
                 events.put(("tv_found", (False, str(problem))))
             except Exception as e:
                 log_error("finding the TV")
-                events.put(("tv_found", (False, f"That did not work: {type(e).__name__}: {e}")))
+                events.put(("tv_found", (False, why_failed(e, "reach your TV", trouble(
+                    "I couldn't reach your TV.", "Check it's on and on the same Wi-Fi, then press Find again.")))))
         threading.Thread(target=work, daemon=True).start()
 
     listening = False
@@ -16697,9 +17906,11 @@ class AnswerBox:
             return
         hud = self.hud = self.floating()
         self.hud_words = words
-        self.hud_label = tk.Label(hud, text=words, font=self.fonts["label"], bg=BLACK, fg=WHITE, padx=px(16), pady=px(8),
+        self.hud_state = tk.Label(hud, font=self.fonts["head"], bg=BLACK, padx=px(16))
+        self.hud_label = tk.Label(hud, text="Go ahead." if words == "Listening..." else words, font=self.fonts["label"], bg=BLACK, fg=WHITE, padx=px(16), pady=px(8),
                                   wraplength=px(420), justify="left")
         self.hud_label.pack()
+        state_tick(self)  # (the label, the pill and the chat change in the same moment)
         hud.update_idletasks()
         left, top, right, _ = home_screen()
         hud.geometry(f"+{(left + right - hud.winfo_reqwidth()) // 2}+{top + px(40)}")
@@ -16725,8 +17936,9 @@ class AnswerBox:
             return
         if not over:
             barge_in()  # it stops talking when the user starts to
-        self.listening, self.listen_began = True, time.time()
+        self.listening, self.listen_began, self.words_coming = True, time.time(), False
         voice_stop.clear()
+        voice_cancel.clear()
         if over:
             self.root.after(200, self.over_hud)
         else:
@@ -16771,7 +17983,8 @@ class AnswerBox:
 
     def heard(self, words, failed=False):
         """What was said has arrived: show it and treat it exactly like a line typed into the chat."""
-        self.listening = False
+        REPORTER["mic"] = True  # from here on, problem reports carry no error messages
+        self.listening = self.words_coming = False
         if (failed or not words) and getattr(self, "dictating", False):
             self.dictating = False
             self.voice_hud("Dictation off.")
@@ -16779,7 +17992,7 @@ class AnswerBox:
             return
         if failed or not words:
             self.voice_hud(words if failed else "Didn't catch that. Try again?")
-            self.root.after(4500 if failed else 2500, lambda: self.listening or self.voice_hud())
+            self.root.after(9000 if failed else 2500, lambda: self.listening or self.voice_hud())
             return
         if READBACK["words"] and self.answer_back(words):
             return
@@ -16945,6 +18158,12 @@ class AnswerBox:
             if what.get("t") == "pair" and re.fullmatch(r"\d{4,8}", pin):
                 events.put(("on_window", lambda: let_in(name, pin)))
         link = PhoneLink(main, lambda _check: None, heard)
+        PORTAL["state"] = ""
+
+        def reached():
+            if not state["done"] and PORTAL["state"]:
+                note.configure(text=trouble("I can't reach my.sayace.app.", "Check this PC's internet, then scan again."),
+                               wraplength=dot * 45)
         threading.Thread(target=link.run, args=(600,), daemon=True).start()
         self.chip(buttons, close, "Cancel").pack()
         window.update_idletasks()
@@ -16952,7 +18171,13 @@ class AnswerBox:
         window.geometry(f"+{(left + right - window.winfo_reqwidth()) // 2}+{(top + bottom - window.winfo_reqheight()) // 2}")
         self.rounded(window)
         window.lift()
-        self.root.after(600_000, lambda: state["done"] or close())
+        def ran_out():
+            if not state["done"]:
+                close()
+                if not state.get("used"):
+                    events.put(("pc_note", ("The phone code ran out", "Press Show code in Settings, Phone, to get a new one.")))
+        self.root.after(8000, reached)
+        self.root.after(600_000, ran_out)
         return window
 
     def remove_phone(self, which):
@@ -16989,6 +18214,8 @@ class AnswerBox:
         passed: it was tried as a quick command already, and is not one."""
         if not PORTAL["inside"] or not words:
             return
+        if aloud:
+            REPORTER["mic"] = True  # (said into the phone)
         plain = " ".join(re.sub(r"[^a-z ]", " ", words.lower().replace("'", "")).split())
         lesson_other(words)
         if not passed and not self.chat_waiting and not busy.is_set() and recipe_starts(words):
@@ -17089,11 +18316,15 @@ class AnswerBox:
         """Allow or Don't, pressed on the phone. Paying and running a command are only ever allowed here."""
         asked, PORTAL["ask"] = PORTAL["ask"], None
         if asked and self.chat_waiting != "confirm":
-            if yes and time.time() - asked["at"] < 60 and not auto_running:
+            if yes and time.time() - asked["at"] >= 60:
+                portal_tell(t="note", text=trouble("That was too long ago, so I did nothing.", "Tap the spot again."))
+            elif yes and auto_running:
+                portal_tell(t="note", text=trouble("A job is running, so I didn't click anything.", "Tap the spot again when it's done."))
+            elif yes:
                 threading.Thread(target=point_work, args=(*asked["point"], "sure", asked["name"]), daemon=True).start()
             return
         if self.chat_waiting != "confirm":
-            return
+            return portal_tell(t="note", text=trouble("That question is already closed.", "Ask me again if you still want it."))
         if yes and PORTAL["pc_only"]:
             return portal_tell(t="note", text="Paying and running commands need a click on the PC itself.")
         self.answer_task(yes)
@@ -17110,6 +18341,7 @@ class AnswerBox:
         threading.Thread(target=big_ear_warm, daemon=True).start()
         threading.Thread(target=tv_hush, args=(True,), daemon=True).start()
         if not tapped:
+            voice_cancel.set()
             voice_stop.set()  # a single listen that was open gives way to the call (a tapped one began it)
         self.listening = False
         self.voice_hud()
@@ -17118,7 +18350,8 @@ class AnswerBox:
         self.call_dots = tk.Canvas(panel, width=px(110), height=px(40), bg=BLACK, highlightthickness=0)
         self.call_dots.pack(pady=(px(12), 0))
         self.call_marks = [self.call_dots.create_oval(0, 0, 1, 1, outline="", fill=ACCENT) for _ in range(3)]
-        self.call_state = tk.Label(panel, font=self.fonts["label"], bg=BLACK, fg=WHITE, text="Listening", width=34)
+        self.call_extra = ""
+        self.call_state = tk.Label(panel, font=self.fonts["head"], bg=BLACK, fg=STATE_COLOURS["Listening"], text="Listening", width=28)
         self.call_state.pack(padx=px(18))
         self.call_text = tk.Label(panel, font=self.fonts["small"], bg=BLACK, fg=MUTED, text="", height=2,
                                   wraplength=px(300), justify="center")
@@ -17299,22 +18532,27 @@ class AnswerBox:
             self.heard(self.call_queue.pop(0))
         open_ears = not CALL["muted"] and not talking
         hearing = open_ears and now - EAR["loud_at"] < 0.5
-        state = ("Muted. Say unmute, or press it" if CALL["muted"] else "Talking" if talking else
-                 "I hear you" if hearing else "Nothing heard yet. Is the mic on?" if EAR["top"] < 1 and now - CALL["began"] > 6 else
-                 "Skipped another voice" if now - EAR["other_at"] < 1.5 else "Take your time" if CALL["parts"] else
-                 "Working, but I can hear you" if working else "Listening")
+        deaf = not CALL["muted"] and not talking and not hearing and EAR["top"] < 1 and now - CALL["began"] > 6
+        hint = ("Say unmute, or press it." if CALL["muted"] else "" if talking else
+                "Nothing heard yet. Is your mic on?" if deaf else "I hear you." if hearing else
+                "Skipped another voice." if now - EAR["other_at"] < 1.5 else "Take your time." if CALL["parts"] else
+                "I can still hear you." if working else "")
         words = "" if CALL["muted"] else CALL["parts"] or self.call_note
-        state, words = slow_call(self, state, words)
-        if (state, words) != self.call_shown:
-            self.call_shown = (state, words)
-            self.call_state.configure(text=state)
+        slow, words = slow_call(self, "", words)
+        self.call_extra = "," + slow.rsplit(",", 1)[1] if "," in slow else ""  # the seconds, when something is slow
+        word, colour, step = ace_state(self)
+        words = hint if deaf and not slow and word == "Listening" else words or (step if word == "Working" else "") or hint
+        if words != self.call_shown:
+            self.call_shown = words
             self.call_text.configure(text=words if len(words) < 110 else "..." + words[-105:])
+        state_tick(self)  # the state's word, here and on the pill
+        colour = colour or ACCENT
         lift = px(4 + 9 * EAR["level"])
         for number, mark in enumerate(self.call_marks):  # the dots bounce only while it hears you
             up = max(0.0, math.sin(now * 9 - number * 0.8)) * lift if hearing else 0
             x, y, r = px(35 + number * 20), px(24) - up, px(6 if hearing else 5)
             self.call_dots.coords(mark, x - r, y - r, x + r, y + r)
-            self.call_dots.itemconfigure(mark, fill=ACCENT if open_ears else FAINT)
+            self.call_dots.itemconfigure(mark, fill=colour if not CALL["muted"] else FAINT)
         self.root.after(60, self.call_tick)
 
     read_ok = False  # the numbers in what comes next were confirmed
@@ -17422,7 +18660,9 @@ class AnswerBox:
         save_settings()
 
     def new_chat(self):
-        if not busy.is_set():
+        if busy.is_set():
+            hud_trouble(self, STILL_BUSY, 4)
+        else:
             self.save_chat()
             self.chat_log, self.chat_run, self.chat_id, self.chat_panel = [], None, None, None
             self.chat_recap, self.recap_upto, self.recapping = "", 0, False
@@ -17455,6 +18695,9 @@ class AnswerBox:
             self.name_chat()
         except (OSError, TypeError, ValueError):
             log_error("saving the chat")
+            if not getattr(self, "save_told", False):  # once: every later line would fail the same way
+                self.save_told = True
+                hud_trouble(self, why_failed(sys.exc_info()[1], "save this chat"))
 
     def saved_chats(self):
         try:
@@ -17472,11 +18715,12 @@ class AnswerBox:
     def open_saved(self, path, data=None):
         """Bring back a saved conversation. A job that was running when it was saved shows as ended."""
         if busy.is_set():
-            return
+            return hud_trouble(self, STILL_BUSY, 4)
         try:
             data = data or json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return
+            log_error("opening a chat")
+            return hud_trouble(self, trouble("I couldn't open that chat.", "Its file may be damaged, so pick another one."))
         log = [item for item in data.get("log", []) if isinstance(item, dict) and item.get("kind")]
         for item in log:
             if item["kind"] == "run":
@@ -17687,7 +18931,10 @@ class AnswerBox:
         try:
             text = file_words(Path(path))
         except Exception as problem:
-            return self.chat_say(f"I couldn't read that file: {problem}", bad=True)
+            log_error("reading a picked file")
+            why = f"I couldn't read that file: {problem}" if isinstance(problem, ValueError) else why_failed(
+                problem, "read that file", trouble("I couldn't read that file.", "It may be damaged, so try another copy."))
+            return self.chat_say(why, bad=True)
         ATTACHED["name"], ATTACHED["text"] = Path(path).name, text
         count = len(text.split())
         self.open_chat()
@@ -17744,7 +18991,7 @@ class AnswerBox:
                     reply = None
                 if reply is None and not QUIZ["on"]:
                     return events.put(("chat_pass", words))  # it only looked like one of these: an ordinary request
-                events.put(("chat_quick", reply or "I could not work that out."))
+                events.put(("chat_quick", reply or "I could not work that out. Try saying it another way."))
             threading.Thread(target=work, daemon=True).start()
             return
         told = signin_command(text)
@@ -17835,7 +19082,7 @@ class AnswerBox:
     def start_create(self, request):
         """Make slides or a document from the chat."""
         if not api_key and not (provider != "gemini" and find_claude()):
-            return self.chat_say("I need Claude first. Open Settings and hit Sign in with Claude.", bad=True)
+            return self.chat_say(trouble("Claude isn't set up on this PC yet.", SIGN_IN_HELP), bad=True)
         try:
             png, _ = self.without_chat(lambda: capture_png(self.work_area()))  # the screen the chat is on
         except Exception:
@@ -17867,7 +19114,7 @@ class AnswerBox:
             self.chat_log.append({"kind": "you", "text": shown or task})
         self.open_chat()
         if not api_key and not (provider != "gemini" and find_claude()):
-            return self.chat_say("I need Claude first. Open Settings and hit Sign in with Claude.", bad=True)
+            return self.chat_say(trouble("Claude isn't set up on this PC yet.", SIGN_IN_HELP), bad=True)
         if browser:
             let_go(browser)
             browser = None
@@ -17962,6 +19209,7 @@ class AnswerBox:
                 talking = False
             if time.time() - self.esc_last < 0.55 and (auto_running or busy.is_set() or self.listening or talking):
                 self.esc_last = 0.0
+                voice_cancel.set()
                 voice_stop.set()
                 if talking:
                     speaking.kill()
@@ -18023,6 +19271,7 @@ class AnswerBox:
         try:
             where = traceback.format_stack(sys._current_frames()[thread.ident])
             log_line("a job stood still and was cut off", "".join(where[-6:]))
+            report("job", "a job that hung", "A job did not end after Stop, or one step took twelve minutes", "".join(where[-6:]))
         except Exception:
             log_error("cutting off a job")
         stop_now()
@@ -18058,7 +19307,7 @@ class AnswerBox:
     def follow_up(self, request):
         """Ask more about the screenshot the last answer was about."""
         if busy.is_set() or self.rebinding:
-            return
+            return None if self.rebinding else hud_trouble(self, STILL_BUSY, 4)
         self.write_into = None
         if self.last_png is None:
             self.set_text("Nothing to follow up on yet. Press the answer hotkey on a question first.", "dim")
@@ -18073,6 +19322,8 @@ class AnswerBox:
     def second_opinion(self):
         """Ask the other AI the same question about the same screenshot."""
         if busy.is_set() or self.rebinding or self.last_png is None or not self.last_who:
+            if not self.rebinding:
+                hud_trouble(self, STILL_BUSY if busy.is_set() else "There's no answer to check yet. Press the answer hotkey first.", 4)
             return
         other = "gemini" if self.last_who == "claude" else "claude"
         if (other == "gemini" and not api_key) or (other == "claude" and not find_claude()):
@@ -18148,7 +19399,8 @@ class AnswerBox:
         try:
             click_at(*point)
         except Exception as e:
-            self.text.insert("end", f"\nCould not press Submit: {e}", "error")
+            log_error("pressing Submit")
+            self.text.insert("end", "\n" + trouble("I couldn't press Submit.", "Press it on the page yourself."), "error")
             return
         time.sleep(0.1)
         if not browser:
@@ -18209,6 +19461,10 @@ class AnswerBox:
 
     def pulse(self):
         """Colour the status dot: breathing while working, red after an error, white when an update is ready."""
+        try:
+            state_tick(self)
+        except Exception:
+            log_error("the status")
         try:
             self.watch_guide()
         except Exception:
@@ -18282,6 +19538,7 @@ class AnswerBox:
             colour = WHITE
         else:
             colour = own
+        colour = state_dot(self, colour)
         if (self.mark_who, colour) != self.mark_shown:
             self.mark_shown = (self.mark_who, colour)
             self.dot.itemconfigure(self.dot_item, image=self.mark_picture(self.mark_who, colour))
@@ -18361,6 +19618,9 @@ class AnswerBox:
         return self.mid_shift * (1 - t) ** 3
 
     def change_title(self, text):
+        self.title_base = text
+        text, shade = pill_words(self, text)
+        self.grip.configure(fg=shade)
         if text:
             self.grip.configure(text=text)
             self.dot.pack_configure(padx=(0, px(7)))
@@ -18407,14 +19667,16 @@ class AnswerBox:
         region = ctypes.windll.gdi32.CreateRoundRectRgn(0, -r if notch_mode else 0, size[0] + 1, size[1] + 1, 2 * r, 2 * r)
         user32.SetWindowRgn(window, region, 1)
 
+    title_base, call_extra, words_coming, status_ours, status_held = "", "", False, False, False  # for the one status
+
     def notch_goal(self):
         """Size and place of the notch window in its current state: (width, height, x, y)."""
         left, top, right, _ = self.notch_rect
         if self.expanded:
             width, height = self.open_size()
         else:
-            status = self.pill_text != "Ace"
-            width = self.measure["title"].measure(self.pill_text) + px(64) if status else self.PILL_WIDTH
+            words = pill_words(self, "" if self.pill_text == "Ace" else self.pill_text)[0]
+            width = max(self.PILL_WIDTH, self.measure["title"].measure(words) + px(64)) if words else self.PILL_WIDTH
             height = self.PILL_HEIGHT
         if options["place"] == "left":
             return width, height, left + px(48), top
@@ -18727,6 +19989,7 @@ class AnswerBox:
             elif not self.expanded:
                 self.set_title("")
             return
+        self.status_held, self.status_ours = bool(text), False  # a job's line has the small window: the state word waits
         if not text:
             self.status.withdraw()
             return
@@ -18864,6 +20127,7 @@ class AnswerBox:
                 set_startup(not startup_enabled())
             except OSError:
                 log_error("start with Windows")
+                hud_trouble(self, trouble("Windows wouldn't let me change that.", "Check your security software, then try again."))
 
         def next_provider():
             global provider
@@ -18946,6 +20210,7 @@ class AnswerBox:
                 save_signins(signins)
             except Exception:
                 log_error("saving a sign-in")
+                hud_trouble(self, why_failed(sys.exc_info()[1], "save that sign-in"))
 
         def next_scale():
             options["size"] = SIZES[(SIZES.index(options["size"]) + 1) % len(SIZES)]
@@ -18972,6 +20237,7 @@ class AnswerBox:
                 set_start_menu(options["start_menu"])
             except Exception:
                 log_error("start menu")
+                hud_trouble(self, trouble("Windows wouldn't let me change that.", "Check your security software, then try again."))
 
         def open_browser():
             if Browser.open():
@@ -18992,7 +20258,8 @@ class AnswerBox:
                 self.root.clipboard_clear()
                 self.root.clipboard_append(str(folder))
             except Exception as e:
-                self.set_text(f"The extension could not be written: {type(e).__name__}: {e}", "error")
+                log_error("writing the browser add-on")
+                self.set_text(why_failed(e, "save the browser add-on"), "error")
                 return
             self.set_text("Use my own browser\n", "head")
             self.text.insert("end", (
@@ -19059,7 +20326,7 @@ class AnswerBox:
 
         def check_claude():
             if busy.is_set():
-                return
+                return hud_trouble(self, STILL_BUSY, 4)
             busy.set()
             self.close_settings()
             self.set_text("Checking Claude Code...", "dim")
@@ -19274,9 +20541,16 @@ class AnswerBox:
         row("Stays awake for jobs", on(options["awake"]), flip("awake"), shade(options["awake"]),
             hint="While a job runs or a phone is connected the PC does not go to sleep or lock by itself. Afterwards it can again.")
         row("Phone portal", on(options["portal"]), change(flip_portal), shade(options["portal"]),
-            hint="Lets a phone you connected see this screen and talk to Ace from anywhere, at " + PORTAL_URL.split("//")[1]
+            hint=(trouble("Phones can't connect: Safe mode is on.", "Turn it off in Settings, Startup. ") if options["safe"] else
+                  trouble("Your phone can't reach this PC right now.", "Check this PC's internet. ")
+                  if options["portal"] and PORTAL["state"] else "") +
+                 "Lets a phone you connected see this screen and talk to Ace from anywhere, at " + PORTAL_URL.split("//")[1]
                  + ". What passes between them is encrypted so the website cannot read it. A label stays on this screen "
                  "while a phone is watching. Paying and running commands still need a click here.")
+        row("Phone can open Ace when it is closed", on(options["phone_opens"]), flip("phone_opens"),
+            shade(options["phone_opens"]), hint="A small helper keeps running after you close Ace, about 30 MB of memory, and "
+                 "opens it when your phone asks. Your PC has to be on, awake and signed in. After a restart Ace must have "
+                 "been opened once, which Start with Windows does. Your PIN is asked for as always.")
         row("Connect a phone", "Show code", lambda: self.connect_phone(),
             hint="Shows a code to scan with the phone's camera. You choose a PIN on the phone, then allow it here.")
         for entry in load_phones()["phones"][:8]:
@@ -19293,6 +20567,9 @@ class AnswerBox:
                  "the other switches say. The Talk hotkey still works.")
         row("Problem report", "Make", lambda: (self.close_settings(), record_say(self, problem_start())),
             hint="Gathers what helps find a fault into a text file you can read. Nothing is sent anywhere.")
+        row("Sends problem reports", on(options["reports"]),
+            change(lambda: self.chat_say(report_off() if options["reports"] else report_on())), shade(options["reports"]),
+            hint=report_hint())
         row("Back up Ace", "Back up", lambda: (self.close_settings(), self.root.after(500, backup_ask, self)),
             hint=last_backup_words() + " Saves settings, notes and memory to a file locked with your password.")
         row("Restore a backup", "Restore", lambda: (self.close_settings(), self.root.after(500, restore_ask, self)),
@@ -19354,14 +20631,15 @@ class AnswerBox:
             try:
                 restart()
             except Exception as e:
-                self.set_text(f"Could not restart ({e}). Quit and reopen the app to update.", "error")
+                log_error("restarting")
+                self.set_text(trouble("I couldn't restart to update.", "Quit Ace and open it again."), "error")
         else:
             self.set_update_label("Checking...")
             threading.Thread(target=check_for_update, args=(True,), daemon=True).start()
 
     def begin_rebind(self, name="ask"):
         if busy.is_set():
-            return
+            return hud_trouble(self, STILL_BUSY, 4)
         self.set_capture(name)
         self.update_footer(f"{HOTKEY_LABELS[name]}: press a key or mouse button (Esc cancels)")
         self.text.focus_force()
@@ -19477,7 +20755,9 @@ class AnswerBox:
             hot_mark("captured")
         except Exception as e:
             busy.clear()
-            self.set_text(f"Screenshot failed: {e}", "error")
+            log_error("the screenshot")
+            self.set_text(why_failed(e, "see your screen", trouble(
+                "I couldn't take a picture of your screen.", "Unlock the PC, then press the hotkey again.")), "error")
             self.show()
             return
         self.set_text("Thinking...", "dim")
@@ -19497,7 +20777,9 @@ class AnswerBox:
                 hot_mark("ready")
             except Exception as e:
                 busy.clear()
-                return events.put(("error", f"Screenshot failed: {e}"))
+                log_error("the screenshot")
+                return events.put(("error", why_failed(e, "read your screen", trouble(
+                    "I couldn't use that picture of your screen.", "Press the hotkey again."))))
             ask_any(self.last_png)
         threading.Thread(target=send, daemon=True).start()
 
@@ -19508,7 +20790,7 @@ class AnswerBox:
             self.stop_task()
             return
         if busy.is_set() or self.rebinding:
-            return
+            return None if self.rebinding else hud_trouble(self, STILL_BUSY, 4)
         claude_ready = provider != "gemini" and find_claude()
         if not api_key and not claude_ready:
             self.set_text("Co-work needs Claude set up (Settings, Sign in with Claude) or a Gemini API key.", "error")
@@ -19600,6 +20882,7 @@ class AnswerBox:
             if kind in ("task_step", "task_now", "task_plan", "task_ask", "task_confirm", "auto_status"):
                 self.step_at = time.time()
             if kind == "quit":
+                door_quit(self)
                 set_wake(False)
                 activity_flush()
                 claude_warm.close()
@@ -19623,8 +20906,9 @@ class AnswerBox:
                     busy.clear()
                 try:
                     self.status.withdraw()
-                    self.set_text(f"Something went wrong: {type(e).__name__}: {e}\n\n"
-                                  f"Details were saved to {ERROR_LOG}", "error")
+                    self.status_held = False
+                    self.set_text(why_failed(e, "do that", trouble(
+                        "Something went wrong.", "Try again, or make a problem report in Settings, Startup.")), "error")
                     self.show()
                 except Exception:
                     log_error("showing an error")
@@ -19736,7 +21020,9 @@ class AnswerBox:
         elif kind == "call_answer":
             self.call_answered(*payload)
         elif kind == "call_problem":
-            self.end_call("The call ended: " + str(payload))
+            self.words_coming = False
+            self.end_call("Call ended, I can't use your microphone. " + MIC_HELP if "microphone" in str(payload).lower() else
+                          trouble("Call ended because I stopped hearing you.", "Say my name or press Talk to try again."))
         elif kind == "summon":  # the chat, in front and ready to type in; again puts it away when nothing is running
             if self.side_open and not auto_running and not busy.is_set() and self.side.focus_displayof():
                 self.hide_chat()
@@ -19756,16 +21042,19 @@ class AnswerBox:
             words = getattr(self, "hud_words", "") or ""
             if self.listening and getattr(self, "hud", None) and words.startswith(("Listening", "Anything else", "Dictating")):
                 try:
-                    self.hud_label.configure(text=words + "\n" + "|" * int(payload) + "." * (8 - int(payload)))
+                    self.hud_label.configure(text=words.replace("Listening...", "Go ahead.") + "\n" + "|" * int(payload) + "." * (8 - int(payload)))
                 except tk.TclError:
                     pass
         elif kind == "self_update":
             try:
                 restart()
             except Exception as e:
-                self.set_text(f"Could not restart ({e}). Quit and reopen the app to update.", "error")
+                report_failure("update", "starting the update", "Ace's update could not be started")
+                log_error("restarting")
+                self.set_text(trouble("I couldn't restart to update.", "Quit Ace and open it again."), "error")
         elif kind == "voice_note":
             if self.listening:
+                self.words_coming = payload == "Got it..."  # (a held Talk key sends a note while it still records)
                 self.voice_hud(payload)
         elif kind in ("heard", "heard_failed"):
             self.heard(payload, failed=kind == "heard_failed")
@@ -19829,7 +21118,7 @@ class AnswerBox:
             self.show()
             self.hold_until = time.time() + 45
         elif kind == "heard_nothing":  # the follow-up listen: nobody spoke
-            self.listening = False
+            self.listening = self.words_coming = False
             self.voice_hud("Dictation off." if getattr(self, "dictating", False) else None)
             if getattr(self, "dictating", False):
                 self.dictating = False
@@ -19944,6 +21233,7 @@ class AnswerBox:
             task, steps, summary, who = payload
             portal_tell(t="work", on=False)
             record_job_done(summary)
+            report_job(summary, steps)
             portal_tell(t="clear")
             if (PORTAL["began"] or time.time() - self.job_began > 20) and not summary.startswith(("Stopped.", "Stopped, because you")):
                 buzz("That's done" if not (summary or "").startswith("Stopped") else "Ace had to stop", summary or "Finished.", "done")
@@ -20097,7 +21387,10 @@ def main():
     global api_key
     threading.excepthook = lambda args: log_error(f"thread {args.thread.name if args.thread else ''}") \
         if args.exc_type is not SystemExit else None
+    ace_mark()  # first of all, so the door knows that Ace is on its way
+    by_phone = os.environ.pop("ACE_BY_PHONE", "") == "1"  # (taken out, or an update's restart would carry it on)
     load_settings()
+    report_start()
     box = AnswerBox()
     # A Gemini key is only demanded at startup when nothing else could answer.
     api_key = load_key(box.root, ask=provider == "gemini" or not find_claude())
@@ -20107,14 +21400,18 @@ def main():
     threading.Thread(target=update_loop, daemon=True).start()
     threading.Thread(target=follow_rename, daemon=True).start()
     threading.Thread(target=launcher_watch, daemon=True).start()
+    if by_phone:  # the phone is waiting: look at the door now, and say in the chat why Ace is here
+        phone_look.set()
+        box.root.after(500, box.chat_say, "Your phone opened me.")
     threading.Thread(target=portal_loop, daemon=True).start()
+    threading.Thread(target=door_watch, daemon=True).start()
     box.root.update_idletasks()
     threading.Thread(target=window_watch, args=(user32.GetAncestor(ctypes.c_void_p(box.root.winfo_id()), 2) or box.root.winfo_id(),),
                      daemon=True).start()
     again = restart_note()
     if again:
         threading.Timer(3.0, lambda: events.put(("pc_note", ("Ace restarted", again)))).start()
-    if options["seen_version"] != APP_VERSION:
+    if options["seen_version"] != APP_VERSION and not by_phone:  # (opened by the phone: no window, the news waits)
         if options["welcomed"]:  # an update, not a first start: one line on what is new
             threading.Timer(8.0, lambda: events.put(("pc_note", (f"Ace updated to {APP_VERSION}", WHATS_NEW)))).start()
             if options["voice_reply"]:
@@ -20171,6 +21468,7 @@ def main():
         box.show()
         box.hold_until = time.time() + 90
     box.root.mainloop()
+    threading.Timer(5.0, os._exit, args=(0,)).start()  # should anything still be going, it ends all the same
 
 
 if __name__ == "__main__":

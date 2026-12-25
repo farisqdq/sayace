@@ -95,7 +95,7 @@ def drive():
         got.clear(); mic.play(lines["What is seven times eight?"]); wait(lambda: got, 12)
         check("no name needed for the next thing", got and "seven" in got[0].lower() or (got and "7" in got[0]), got)
         got.clear(); mic.play(lines["Mute."]); check("mute by voice", wait(lambda: CALL["muted"], 8))
-        time.sleep(0.8); mic.play(lines["Open the calculator for me please."]); time.sleep(6.5); check("muted: what is said is not acted on or shown", got == [] and box.call_text.cget("text") == "", (got, box.call_text.cget("text")))
+        time.sleep(0.8); mic.play(lines["Open the calculator for me please."]); time.sleep(6.5); check("muted: what is said is not acted on or shown", got == [] and box.call_text.cget("text") in ("", "Say unmute, or press it."), (got, box.call_text.cget("text")))
         mic.play(lines["Unmute."]); check("unmute by voice", wait(lambda: not CALL["muted"], 8))
         time.sleep(0.8); mic.play(lines["Hang up."]); check("hang up by voice", wait(lambda: not CALL["on"], 8) and wait(lambda: box.call_panel is None, 2))
         got.clear(); time.sleep(0.8); mic.play(lines["Open the calculator for me please."]); time.sleep(6.5); check("after hanging up nothing is acted on", got == [] and not CALL["on"], got)

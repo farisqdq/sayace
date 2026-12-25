@@ -94,7 +94,7 @@ def drive():
             check("in report: " + good, good in text)
         n = len(opened); ui(lambda: ns["record_say"](box, ns["problem_start"]())); check("a second report does not overwrite", wait(lambda: len(list(ns["made_folder"]().glob("Ace problem report*.txt"))) == 2, 60))
         wait(lambda: len(opened) > n, 20)
-        ns["ERROR_LOG"].unlink(); p = ns["problem_report"](); check("no error log is fine", "(no errors logged)" in p.read_text())
+        ns["note_error"] = lambda *a: None; ns["ERROR_LOG"].unlink(); p = ns["problem_report"](); check("no error log is fine", "(no errors logged)" in p.read_text())
         ns["ERROR_LOG"].write_text("z" * 3_000_000); p = ns["problem_report"](); check("huge log stays small", p.stat().st_size < 40000, p.stat().st_size)
         for t in ("something is wrong with my printer", "report a problem to my landlord", "what is wrong"):
             check("left alone: " + t, ns["record_command"](t) is None)

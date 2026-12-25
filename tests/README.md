@@ -27,6 +27,12 @@ reports in memory, so nothing reaches the real site.
 The `e_*.py` files there are drivers for `wine/`: start `node serve.js ../../portal PORT SHA` first, then run them with
 `E_PORT` set to that port and `E_ADMIN` to the key SHA was made from.
 
+`door/` tests the small helper that opens Ace when the phone asks and Ace is closed. `f_derive.py` and `f_sim.py` run
+anywhere; `doors.sh` runs the rest under Wine with the real relay. Every other driver that starts Ace with a phone linked
+has to replace `door_watch`, or a real helper is left running after the test.
+
+`wine/words_*.py` check the status words and that every message says what to do next.
+
 `phone/` opens the phone page in an emulated iPhone, talks to a real Ace under Wine through the real relay code, and
 checks both ends. `voice/` measures how well speech is heard, with public recordings that are not kept here (CREMA-D and
 LibriSpeech).
