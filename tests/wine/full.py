@@ -55,7 +55,7 @@ def drive():
         check("answer hotkey answers (Claude first)", text().startswith("C) Mars") and box.last_who == "claude", text()[:60])
         check("answer line white, reasoning grey", "rest" in box.text.tag_names("3.0") and "rest" not in box.text.tag_names("1.0"))
         check("history has 1 answer", len(box.history) == 1)
-        open(W + "fakebin\\claude.bat", "w").write("@echo off\necho FOLLOW\nfindstr \"^\"\n")  # echoes the prompt it was sent
+        open(W + "fakebin\\claude.bat", "w").write("@echo off\necho FOLLOW\nfindstr \"^\"\nexit /b 0\n")  # echoes the prompt it was sent
         ui(lambda: (box.entry.focus_force(), box.entry_focus(), box.entry.insert(0, "why is it red"), box.entry_send()), 0.1); settle()
         check("typed follow-up is sent with the earlier answer", len(box.history) == 2 and len(text()) > 5, text()[:80])
         ui(lambda: box.follow_up("Give only the final answer, as short as possible."), 0.1); settle()

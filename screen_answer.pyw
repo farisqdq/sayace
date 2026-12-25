@@ -10642,7 +10642,7 @@ def tray_menu(hwnd):
                 threading.Thread(target=restart_now, args=("I restarted, because you asked me to.",), daemon=True).start()
             elif event[0] == "quit":
                 events.put(event)
-                threading.Timer(6.0, os._exit, args=(0,)).start()  # when the window hangs, it goes all the same
+                end_within(6)  # when the window hangs, it goes all the same
             else:
                 events.put(event)
 
@@ -10786,13 +10786,20 @@ def stop_now():
     task_gate.set()
 
 
+def end_within(seconds):
+    """This program is over in that many seconds at the latest, whatever still hangs. It does not itself keep it going."""
+    last = threading.Timer(seconds, os._exit, args=(0,))
+    last.daemon = True
+    last.start()
+
+
 def restart_now(why):
     """Start a fresh copy and end this one, whatever state it is in. why is what the fresh one says about it."""
     try:
         (DATA_DIR / "restarted.txt").write_text(f"{time.time():.0f} {why}", encoding="utf-8")
     except OSError:
         pass
-    threading.Timer(2.0, os._exit, args=(0,)).start()  # when even the tidying up stands still
+    end_within(2)  # when even the tidying up stands still
     restart()
 
 
@@ -21447,7 +21454,9 @@ def main():
         threading.Thread(target=claude_hot.refill, args=(HOT_MODEL,), daemon=True).start()  # the hotkey first
         # (the ones for jobs start with the first job, and go again ten minutes after the last)
     threading.Thread(target=extension_keep_awake, daemon=True).start()
-    threading.Timer(25, installed_apps).start()  # the list of apps, read once things have settled, so the first "open" is quick
+    later = threading.Timer(25, installed_apps)
+    later.daemon = True  # (or Quit in the first half minute would wait for it)
+    later.start()  # the list of apps, read once things have settled, so the first "open" is quick
     if options["welcomed"]:
         # Every later start is quiet: just the pill at the top (the box style shows nothing until asked).
         box.set_text("Ready\n", "head")
@@ -21468,7 +21477,7 @@ def main():
         box.show()
         box.hold_until = time.time() + 90
     box.root.mainloop()
-    threading.Timer(5.0, os._exit, args=(0,)).start()  # should anything still be going, it ends all the same
+    end_within(5)  # should anything still be going, it ends all the same
 
 
 if __name__ == "__main__":
