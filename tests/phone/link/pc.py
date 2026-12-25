@@ -3,7 +3,7 @@ import ast, base64, collections, hashlib, hmac, json, os, pathlib, queue, sys, t
 src = (pathlib.Path(__file__).resolve().parents[3] / "screen_answer.pyw").read_text(encoding="utf-8")
 keep = [n for n in ast.parse(src).body if getattr(n, "name", "") in ("PhoneLink", "derive")]
 ns = {k: v for k, v in globals().items()}
-ns.update(PORTAL={"state": ""}, PORTAL_URL=f"http://127.0.0.1:{os.environ.get('PORT', '8801')}")
+ns.update(PORTAL={"state": ""}, PORTAL_URL=os.environ.get('SITE') or f"http://127.0.0.1:{os.environ.get('PORT', '8801')}")
 exec(compile(ast.Module(body=keep, type_ignores=[]), "link", "exec"), ns)
 Link = ns["PhoneLink"]; Link.LIFE = float(os.environ.get("LIFE", "225"))
 got, ups, seconds = [], [0], float(sys.argv[2])

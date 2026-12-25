@@ -83,7 +83,7 @@ def drive():
         r = q("something is wrong"); check("says it is making one", r and "Nothing gets sent" in r, r)
         check("second request waits", "already" in q("report a problem"))
         check("report finished", wait(lambda: any("Nothing was sent anywhere" in t for t in chat()), 60), chat())
-        check("opened for reading", opened and opened[-1].endswith(".txt"), opened)
+        check("opened for reading", wait(lambda: opened, 5) and opened[-1].endswith(".txt"), opened)
         made = sorted(ns["made_folder"]().glob("Ace problem report*.txt"))
         check("one report file", len(made) == 1, made)
         text = made[0].read_text(encoding="utf-8"); print(text, flush=True)
