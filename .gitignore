@@ -1,0 +1,21 @@
+# made by a build, or belongs to one PC only
+__pycache__/
+*.pyc
+node_modules/
+dist/
+release/
+public/
+!portal/public/
+site/work/
+site/runtime.zip
+site/stub/runtime.zip
+*.exe
+*.wav
+*.bin
+*.onnx
+# never in here
+key.txt
+*.key
+.env
+.env.*
+*.acebackup

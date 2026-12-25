@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161514">
+<title>Ace</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ace">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main id="start" class="gate" hidden>
+  <div class="mark">Ace</div>
+  <h1 id="gateTitle">Connect this phone</h1>
+  <p id="gateText">On your PC open Ace, Settings, Phone, and press Connect a phone. Then scan the code with this phone's camera.</p>
+  <form id="gateForm" hidden>
+    <label id="nameRow">Name for this phone<input id="phoneName" maxlength="24" autocomplete="off"></label>
+    <label>PIN<input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="8" type="password" autocomplete="off"></label>
+    <label id="pin2Row">PIN again<input id="pin2" inputmode="numeric" pattern="[0-9]*" maxlength="8" type="password" autocomplete="off"></label>
+    <button class="go" id="gateGo">Continue</button>
+  </form>
+  <div id="code" class="code" hidden></div>
+  <p id="gateNote" class="note" role="status"></p>
+  <section id="how" hidden>
+    <div id="howApp"><h2>1. Put Ace on your home screen</h2>
+      <ol id="howApple"><li>Tap the Share button <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M7 11H5v10h14V11h-2"/></svg> in Safari.</li><li>Tap Add to Home Screen, then Add.</li><li>Open Ace from the new icon.</li></ol>
+      <ol id="howOther"><li>Open your browser's menu.</li><li>Tap Add to Home screen, or Install app.</li><li>Open Ace from the new icon.</li></ol></div>
+    <div><h2 id="howTitle">2. Connect it to your PC, once</h2>
+      <ol><li>On your PC open Ace, then Settings, Phone, Connect a phone.</li><li>Tap Scan the code here and point at the code on the PC's screen.</li><li>Pick a PIN. That is all.</li></ol></div>
+    <button id="scan" class="go">Scan the code</button>
+  </section>
+  <section id="scanner" hidden><video id="eye" playsinline muted></video><button id="scanStop">Cancel</button></section>
+  <button id="forget" class="quiet" hidden>Forget this PC</button>
+</main>
+<main id="desk" hidden>
+  <section id="screen" aria-label="Your PC's screen">
+    <canvas id="view" width="1280" height="720"></canvas>
+    <div id="screenNote">Waiting for the picture</div>
+    <div id="spot" hidden><i></i><div><button data-act="click">Click this</button><button data-act="what">What is this?</button><button data-act="off" aria-label="Clear the mark">&times;</button></div></div>
+    <div class="tools"><button id="zoom">Fill</button><button id="next" hidden>Next screen</button></div>
+  </section>
+  <section id="panel" aria-label="Chat with Ace">
+    <header id="grip">
+      <div><b id="hello">Ace</b><span id="link" role="status">Connecting</span></div>
+      <button id="gear" class="quiet">Options</button><button id="fold" class="quiet" aria-expanded="true">Hide</button>
+    </header>
+    <div id="inside">
+      <section id="log" aria-live="polite"></section>
+      <section id="asking" hidden><p id="askText"></p><div><button class="go" id="yes">Allow</button><button id="no">Don't</button></div></section>
+      <section id="call" hidden>
+        <div class="dots"><i></i><i></i><i></i></div><span id="callState">Listening</span>
+        <button id="skip" hidden>Skip</button><button id="mute">Mute</button><button id="hang" class="bad">Hang up</button>
+      </section>
+      <form id="write"><button type="button" id="snap" aria-label="Send a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button><input type="file" id="pick" accept="image/*" hidden><input id="text" placeholder="Ask, or say what to do" autocomplete="off" enterkeyhint="send"><button class="go">Send</button></form>
+      <div class="row"><button id="talk" class="go">Talk</button><button id="stop" disabled>Stop the job</button></div>
+    </div>
+    <div id="size" aria-hidden="true"></div>
+  </section>
+</main>
+<dialog id="options">
+  <h2>Options</h2>
+  <label>What Ace calls you<input id="me" maxlength="24"></label>
+  <fieldset><legend>Colour</legend><div id="colours"></div></fieldset>
+  <label class="line"><input type="checkbox" id="aloud" checked> Say answers aloud</label>
+  <label class="line"><input type="checkbox" id="saver"> Save data (a slower picture)</label>
+  <button id="buzz">Buzz me when Ace needs me</button><p id="buzzNote" class="note" hidden></p>
+  <button id="toHome" hidden>Put Ace on my home screen</button>
+  <button id="forget2" class="bad">Forget this PC</button>
+  <button id="done" class="go">Done</button>
+</dialog>
+<dialog id="home">
+  <h2>Ace on your home screen</h2>
+  <p id="homeText">Getting it ready.</p>
+  <ol id="homeSteps" hidden><li>Tap the Share button in your browser.</li><li>Tap Add to Home Screen, then Add.</li><li>Open Ace from there and type your PIN. No more codes to scan.</li></ol>
+  <button id="homeDone" class="go">Done</button>
+</dialog>
+</body>
+</html>
