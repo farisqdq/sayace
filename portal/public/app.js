@@ -117,20 +117,30 @@ async function pair(raw) {
 }
 function askPin(keys, note = "") {
   gate(pc.name ? `Open ${pc.name}` : "Welcome back", "Type your PIN.", { form: true, note, forget: true }); $("pin").focus();
+  typed = false; reach(keys); $("pin").oninput = () => reach(keys);
   $("gateForm").onsubmit = e => { e.preventDefault(); pin = $("pin").value; if (pin) enter(keys); };
 }
+let typed = false;   // the PIN was typed: until then the PC is only reached, and shows and does nothing
 function enter(keys) {
   if (document.activeElement) document.activeElement.blur();
-  inside = false; show("start", false); show("desk"); dress(); state("Reaching your PC"); if (link) link.end();
+  typed = true; inside = false; show("start", false); show("desk"); dress(); state("Reaching your PC");
+  if (link && !link.closed && link.keys.room === keys.room) { if (link.open) { state("Checking your PIN"); link.note({ t: "pin", pin }); } } else reach(keys);
+}
+function reach(keys) {   // a page left at the PIN lets go of the PC after two minutes, and reaches it again at the first digit
+  clearTimeout(reach.rest); reach.rest = setTimeout(() => { if (!typed && link) link.end(); }, 120000);
+  if (link && !link.closed && link.keys.room === keys.room) return;
+  if (link) link.end();
   link = new Link(keys, {
-    up() { state("Checking your PIN"); link.note({ t: "pin", pin }); },
-    down() { inside = false; quiet(); unmark(); state("Reconnecting"); }, picture: draw, parts, voice: play, file: filePiece,
+    up() { if (typed) { state("Checking your PIN"); link.note({ t: "pin", pin }); } },
+    down() { if (!typed) return; inside = false; quiet(); unmark(); state("Reconnecting"); }, picture: draw, parts, voice: play, file: filePiece,
     note(n) {
       if (n.t === "wrong") { link.end(); hang(); return n.left ? askPin(keys, `That PIN is not right. ${n.left} ${n.left === 1 ? "try" : "tries"} left.`) : forget("Too many wrong PINs, so your PC removed this phone. Connect it again from the PC."); }
       if (n.t === "removed") { link.end(); hang(); return forget("This phone was removed on your PC."); }
+      if (n.t === "bye" && !typed) return link.end();
       if (n.t === "bye") { link.end(); hang(); return askPin(keys, n.text || "Your PC ended the connection."); }
-      if (n.t === "in") { inside = true; pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); $("stop").disabled = !n.working; place(); look(); return; }
+      if (n.t === "in") { inside = true; pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); $("stop").disabled = !n.working; place(); look(); return; }
       if (n.t === "home") return homeReady(n.key);
+      if (n.t === "clip") return clip.got && clip.got(n.text || "");
       if (n.t === "key") return void keysFrom(b64(n.key)).then(k => kept("readwrite", s => s.put({ ...k, name: pc.name }, "pc")));
       heard(n);
     } });
@@ -470,6 +480,27 @@ function callState() {
 }
 function hang() { if (!call.on) return; call.on = false; if (call.talked && pc.quick) link.note({ t: "hear", on: false }); clearInterval(call.timer); if (call.node) { call.node.onaudioprocess = null; call.node.disconnect(); } call.stream.getTracks().forEach(t => t.stop()); call.node = call.stream = null; quiet(); call.bits = []; show("call", false); $("talk").disabled = false; }
 
+// ---- the clipboards of the phone and the PC. Each way is one tap, and nothing goes either way by itself.
+const clip = { got: null };
+function clipBox(title, text, button, done) {   // where the browser does not let the page at the clipboard: a box to paste into or copy from
+  $("clipTitle").textContent = title; $("clipText").value = text; $("clipGo").textContent = button; $("clipBox").showModal(); $("clipText").focus(); if (text) $("clipText").select();
+  $("clipGo").onclick = () => { $("clipBox").close(); done($("clipText").value); };
+}
+async function toPc() {
+  const go = text => { if (!text.trim()) return line("There is no text on your phone's clipboard.", "step"); if (text.length > 20000) return line("That is too long to paste across (20,000 letters at most).", "step"); link.note({ t: "clip", text }); };
+  let text; try { text = await navigator.clipboard.readText(); } catch (e) { return clipBox("Paste it here", "", "Send to PC", go); }
+  go(text);
+}
+async function fromPc() {
+  const wait = new Promise((yes, no) => { clip.got = yes; setTimeout(() => no(new Error("late")), 6000); link.note({ t: "clipget" }); });
+  wait.catch(() => {});
+  const copied = () => line("Copied from your PC.", "step"), byHand = async () => { const text = await wait.catch(() => ""); if (text) clipBox("From your PC", text, "Copy", t => { $("clipText").select(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(copied, () => { document.execCommand("copy"); copied(); }); }); };
+  // An iPhone only allows this inside the tap itself, so it is handed the text as something still on its way.
+  try { await navigator.clipboard.write([new ClipboardItem({ "text/plain": wait.then(t => { if (!t) throw new Error("none"); return new Blob([t], { type: "text/plain" }); }) })]); copied(); }
+  catch (e) { await byHand(); }
+  clip.got = null;
+}
+
 // ---- buttons
 addEventListener("DOMContentLoaded", async () => {
   for (let i = 0; i < 5; i++) { const b = document.createElement("button"); b.type = "button"; b.className = "c" + i; b.setAttribute("aria-label", ["Clay", "Green", "Blue", "Violet", "Gold"][i]); b.onclick = () => { prefs.colour = i; save(); }; $("colours").append(b); }
@@ -479,6 +510,7 @@ addEventListener("DOMContentLoaded", async () => {
   $("snap").onclick = () => $("pick").click(); $("pick").onchange = () => { photo($("pick").files[0]); $("pick").value = ""; }; $("buzz").onclick = () => buzzing(false);
   $("spot").onclick = e => { const b = e.target.closest("button"); if (!b || !spot) return; const [x, y] = spot, act = b.dataset.act; if (act === "off") return unmark(true); link.note({ t: "point", x, y, act }); unmark(); };
   $("skip").onclick = quiet; addEventListener("pointerdown", unlock); addEventListener("keydown", unlock); touchScreen(); floating();
+  $("toPc").onclick = toPc; $("fromPc").onclick = fromPc; $("clipNo").onclick = () => $("clipBox").close();
   $("zoom").onclick = () => flip(); $("next").onclick = () => link.note({ t: "screen" });
   $("gear").onclick = () => $("options").showModal(); $("done").onclick = () => $("options").close();
   $("me").oninput = () => { prefs.me = $("me").value.trim(); save(); }; $("aloud").onchange = () => { prefs.aloud = $("aloud").checked; save(); if (!prefs.aloud) quiet(); look(); }; $("saver").onchange = () => { prefs.saver = $("saver").checked; save(); look(); };
