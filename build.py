@@ -135,8 +135,11 @@ def release():
     names = [name for name in git("ls-tree", "-r", "--name-only", "HEAD", "portal/public").decode().split() if name]
     (page / "sums.txt").write_text("".join(f"{hashlib.sha256(git('show', f'{commit}:{name}')).hexdigest()}  {name[7:]}\n"
                                            for name in names), encoding="utf-8")
-    (page / "build.sh").write_text((HERE / "portal" / "release.sh").read_text(encoding="utf-8").replace("@COMMIT@", commit), encoding="utf-8")
-    for name in ["package.json"] + [name[7:] for name in git("ls-tree", "-r", "--name-only", "HEAD", "portal/api").decode().split()]:
+    served = [name[7:] for name in git("ls-tree", "-r", "--name-only", "HEAD", "portal/api").decode().split()]
+    sums = "\n".join(f"{hashlib.sha256(git('show', f'{commit}:portal/{name}')).hexdigest()}  {name}" for name in served)
+    (page / "build.sh").write_text((HERE / "portal" / "release.sh").read_text(encoding="utf-8")
+                                   .replace("@COMMIT@", commit).replace("@API@", sums), encoding="utf-8")
+    for name in ["package.json"] + served:
         (page / name).write_bytes(git("show", f"{commit}:portal/{name}"))
     setup = json.loads(git("show", f"{commit}:portal/vercel.json"))
     setup["buildCommand"] = "bash build.sh"
