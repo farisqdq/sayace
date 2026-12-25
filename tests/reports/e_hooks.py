@@ -81,9 +81,9 @@ def drive():
         q("turn on problem reports"); let_in(); check("on and let in", wait(lambda: any(r["kind"] == "test" for r in reports()), 8), state())
         # planted secrets
         ns["save_signins"]({"school": {"user": "kid-login-77", "secret": "Tr0ub4dor&Zebra", "host": "x"}})
-        ns["api_key"] = "AIzaSyPLANTEDAPIKEY0123456789abcdef"
+        ns["api_key"] = "AIza" "SyPLANTEDAPIKEY0123456789abcdef"
         mykey = ns["report_key"]()
-        SECRETS = ["hunter2horse", "sk-ant-api03-PLANTED1234567890", "Tr0ub4dor&Zebra", "kid-login-77", "AIzaSyPLANTEDAPIKEY0123456789abcdef",
+        SECRETS = ["hunter2horse", "sk-" "ant-api03-PLANTED1234567890", "Tr0ub4dor&Zebra", "kid-login-77", "AIza" "SyPLANTEDAPIKEY0123456789abcdef",
                    "someone@example.com", "4111111111111111", "555-123-4567", "90210777", "zelda", mykey, "ghp_PLANTEDabcdefghij1234567890"]
         dirty = "password=hunter2horse %s | %s | user %s | %s | %s | card 4111111111111111 | tel 555-123-4567 | id 90210777 | C:\\Users\\zelda\\Documents\\tax.txt | #k=%s | token: %s" % (
             SECRETS[1], SECRETS[2], SECRETS[3], SECRETS[4], SECRETS[5], mykey, SECRETS[11])

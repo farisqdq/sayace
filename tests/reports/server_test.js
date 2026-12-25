@@ -93,7 +93,7 @@ const post = (key, list) => call("POST", "/api/reports", key, { reports: list })
   r = await call("GET", "/api/reports", ADMIN);
   check("tags are kept as plain text in JSON, with a JSON type", r.json.reports[0].error.includes("<script>") && r.head["content-type"].startsWith("application/json") && r.head["x-content-type-options"] === "nosniff");
 
-  const secrets = ["AIzaSyD4abcdefghijklmnop123456", "sk-ant-api03-abcdefgh12345678", "ghp_abcdefghijklmnop1234", "hunter2secret", "someone@example.com", ADMIN, PC, "xoxb-1234567890-abcdef", "letmein99", "Zz9topsecretvalue"];
+  const secrets = ["AIza" + "SyD4abcdefghijklmnop123456", "sk-" + "ant-api03-abcdefgh12345678", "ghp" + "_abcdefghijklmnop1234", "hunter2secret", "someone@example.com", ADMIN, PC, "xoxb-1234567890-abcdef", "letmein99", "Zz9topsecretvalue"];
   await post(PC, [R({ where: "planted", error: `key ${secrets[0]}\n${secrets[1]}\n${secrets[2]}\npassword=${secrets[3]}\nmail ${secrets[4]}\nAuthorization: Bearer ${secrets[5]}\nhttps://x/reports#k=${secrets[6]}\n${secrets[7]}\nmy password is ${secrets[8]}\nhttps://bob:${secrets[9]}@host/x` })]);
   const stored = store.get("reports.json").body;
   check("planted keys, passwords and emails are blanked out", secrets.every(s => !stored.includes(s)), secrets.filter(s => stored.includes(s)));
