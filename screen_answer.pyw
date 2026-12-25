@@ -13794,7 +13794,12 @@ def derive(main, info, size, salt=None):
 
 class PhoneLink:
     """This PC's end of the link to one phone. Each time the two meet they agree on fresh keys, every message
-    is numbered, and one that is altered, out of order or played again is thrown away."""
+    is numbered, and one that is altered, out of order or played again is thrown away.
+
+    The relay runs in more than one copy, and two sockets only meet on the same one. So this end dials several at once
+    and keeps one on every copy it finds, until the phone turns up on one of them. A socket lives five minutes at most,
+    so before that a new one takes over. What is said is kept until the phone has it, and is sent again after a gap."""
+    LIFE = 225.0  # seconds after which a new socket takes over (the relay ends each at 280)
 
     def __init__(self, main, up, note, sound=None, down=None, photo=None):
         self.photo = photo
@@ -13803,6 +13808,12 @@ class PhoneLink:
         self.out, self.open, self.stop, self.bytes = queue.Queue(), False, threading.Event(), 0
         self.ws = self.send_key = self.read_key = self.mine = None
         self.lock = threading.Lock()
+        self.early, self.met = [], False
+        self.ready = False  # the phone at the other end has given its PIN on this socket (always so while pairing)
+        self.me, self.theirs = int.from_bytes(os.urandom(4), "big"), None
+        self.count, self.got, self.acked, self.rel = 0, 0, 0, False  # our numbering, the last of theirs, whether they number too
+        self.unacked, self.held = collections.deque(maxlen=500), collections.deque(maxlen=300)
+        self.heard = self.spoke = time.time()
 
     def tag(self, who, nonce):
         return hmac.new(self.hello, who + nonce, hashlib.sha256).digest()[:16]
@@ -13810,61 +13821,143 @@ class PhoneLink:
     def note(self, **what):
         self.out.put((b"J", json.dumps(what).encode("utf-8")))
 
+    def first(self, **what):
+        """A word before the phone is let in ("wrong PIN"), or the one that lets it in. It waits for nothing."""
+        self.out.put((b"J", json.dumps(what).encode("utf-8"), True))
+
+    def admit(self, rel=None):
+        """The phone is let in. rel, from a phone that numbers its messages: e, its number for this visit, got and of,
+        the last of ours it has and whose numbering that was."""
+        self.out.put(("admit", rel if isinstance(rel, dict) else None))
+
     def end(self):
         self.stop.set()
+
+    def dial_all(self, stay=2.5, count=5):
+        """Dial several sockets at once and return the one on which the phone is, or None when it is on none within
+        stay seconds. Two that reach the same copy of the relay end the older one, so what stays covers every copy."""
+        from websockets.sync.client import connect
+        address = PORTAL_URL.replace("http", "ws", 1) + f"/api/ws?room={self.room}&as=pc"
+        socks, lock, trouble, over = [], threading.Lock(), [], [False]
+
+        def one():
+            try:
+                ws = connect(address, open_timeout=8, close_timeout=1, max_size=300_000, compression=None,
+                             ping_interval=20, ping_timeout=45)
+            except Exception as error:
+                trouble.append(error)
+                return
+            with lock:
+                if not over[0]:
+                    return socks.append(ws)
+            ws.close()  # too late: the others were used
+        for _ in range(count):
+            threading.Thread(target=one, daemon=True).start()
+        end, first = time.time() + 9, 0.0
+        while len(socks) + len(trouble) < count and time.time() < end and not (first and time.time() - first > 0.8):
+            first = first or (time.time() if socks else 0.0)
+            time.sleep(0.02)
+        with lock:
+            over[0] = True
+        if not socks:
+            PORTAL["state"] = type(trouble[0]).__name__ if trouble else "TimeoutError"
+            raise trouble[0] if trouble else TimeoutError("the relay did not answer")
+        PORTAL["state"] = ""
+        winner, end = None, time.time() + stay
+        while socks and not winner and time.time() < end and not self.stop.is_set():
+            for ws in list(socks):
+                try:
+                    data = ws.recv(timeout=0.04)
+                    if isinstance(data, str) and json.loads(data).get("peer"):
+                        self.early = []
+                        try:  # one that was replaced a moment ago still has this message, and then its end
+                            self.early.append(ws.recv(timeout=0.15))
+                        except TimeoutError:
+                            pass
+                        winner = ws
+                        break
+                except TimeoutError:
+                    continue
+                except Exception:
+                    socks.remove(ws)
+        for ws in socks:
+            if ws is not winner:
+                threading.Thread(target=ws.close, daemon=True).start()
+        return winner
 
     def run(self, patience):
         """Stay on the relay until ended, or until no phone has been there for patience seconds."""
         from websockets.exceptions import ConnectionClosed
-        from websockets.sync.client import connect
-        address = PORTAL_URL.replace("http", "ws", 1) + f"/api/ws?room={self.room}&as=pc"
-        seen, wait = time.time(), 0.5
+        seen, wait, ws = time.time(), 0.5, None
         threading.Thread(target=self.sender, daemon=True).start()
         while not self.stop.is_set() and time.time() - seen < patience:
             try:
-                with connect(address, open_timeout=15, close_timeout=2, max_size=300_000, compression=None) as ws:
-                    self.ws, wait, joined, paired = ws, 0.5, time.time(), False
-                    while not self.stop.is_set():
-                        if self.open:
-                            seen = time.time()
-                        elif time.time() - seen >= patience or (not paired and time.time() - joined > 9 + self.main[0] % 5):
-                            break  # nobody came: dial again, in case the phone was put through somewhere else
-                        try:
-                            data = ws.recv(timeout=0.5)
-                        except TimeoutError:
-                            continue
-                        paired = self.take(ws, data) or paired
-                    if self.stop.is_set():  # let a last word ("removed", "bye") go out first
-                        time.sleep(0.4)
+                ws = ws or self.dial_all()
+                if not ws:
+                    continue  # nobody on any copy: dial again, for there may be new ones
+                wait, newer = 0.5, self.serve(ws)
+                threading.Thread(target=ws.close, daemon=True).start()
+                ws = newer
             except ConnectionClosed:
-                pass
+                ws = None
             except Exception as error:
+                ws = None
                 PORTAL["state"] = type(error).__name__
                 self.stop.wait(wait)
-                wait = min(20.0, wait * 2)
+                wait = min(8.0, wait * 1.7)
+            if self.met:
+                seen, self.met = time.time(), False
             self.lost()
         self.stop.set()
+        self.down()
+
+    def serve(self, ws):
+        """Talk over this socket until the phone leaves this copy of the relay or the line dies (returns None), or until a
+        newer socket has taken over (returns that one)."""
+        born, gone, tried = time.time(), 0.0, 0.0
+        self.ws, self.heard, early, self.early = ws, born, self.early, []
+        self.take(ws, '{"peer": true}')
+        while not self.stop.is_set():
+            now = time.time()
+            self.met = self.met or self.open
+            if gone and now - gone > 0.9 or not self.open and not gone and now - born > 7 or (
+                    self.ready and self.rel and now - self.heard > 13):
+                return None
+            if now - born > self.LIFE and self.open and now - tried > 6:
+                tried = now
+                newer = self.dial_all(1.5)
+                if newer:
+                    return newer
+            try:
+                data = early.pop(0) if early else ws.recv(timeout=0.3)
+            except TimeoutError:
+                continue
+            there = self.take(ws, data)
+            if there is not None:
+                gone = 0.0 if there else time.time()
+        time.sleep(0.4)  # let a last word ("removed", "bye") go out first
+        return None
 
     def lost(self):
-        was, self.open = self.open, False
+        self.open = self.ready = False
         with self.lock:
             self.send_key = self.read_key = self.ws = None
-        if was:
-            self.down()
 
     def take(self, ws, data):
+        """One message from the relay. True or False: the phone came to this copy, or left it. None: anything else."""
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         if isinstance(data, str):
-            there = bool(json.loads(data).get("peer"))
-            if self.open:
-                self.open = False
-                self.down()
+            there = json.loads(data).get("peer")
+            if there is None:
+                return None
+            self.open = self.ready = False
             self.send_key = self.read_key = None
             if there:
                 self.mine = os.urandom(16)
                 ws.send(b"\x01" + self.mine + self.tag(b"pc", self.mine))
-            return there
-        if data[:1] == b"\x01" and len(data) == 33 and self.mine:
+            return bool(there)
+        if data[:1] == b"\x01" and len(data) == 33 and self.mine and not (self.read_key and self.seen):
+            # (sockets that replace each other can bring more than one greeting: until something was read, the last counts)
             theirs = data[1:17]
             if not hmac.compare_digest(self.tag(b"phone", theirs), data[17:]):
                 raise ValueError("the other end does not have the key")
@@ -13872,43 +13965,109 @@ class PhoneLink:
             with self.lock:
                 self.send_key = AESGCM(derive(self.main, b"pc to phone", 32, salt))
                 self.sent = 0
-            self.read_key, self.seen, self.mine = AESGCM(derive(self.main, b"phone to pc", 32, salt)), 0, None
-            self.open = True
+            self.read_key, self.seen = AESGCM(derive(self.main, b"phone to pc", 32, salt)), 0
+            self.open, self.heard = True, time.time()
             self.up(f"{int.from_bytes(derive(self.main, b'check', 4, salt), 'big') % 10000:04d}")
         elif data[:1] == b"\x02" and self.read_key:
             count = int.from_bytes(data[1:9], "big")
             if count <= self.seen:
-                return False
-            plain = self.read_key.decrypt(bytes(4) + data[1:9], data[9:], b"\x02")  # raises when altered
-            self.seen = count
-            if plain[:1] == b"J":
-                what = json.loads(plain[1:])
-                if isinstance(what, dict):
-                    self.note_in(what)
-            elif plain[:1] == b"A" and self.sound:
-                self.sound(plain[1], plain[2:])
-            elif plain[:1] == b"P" and self.photo:
-                self.photo(plain[1], plain[2:])
-        return False
+                return None
+            try:
+                plain = self.read_key.decrypt(bytes(4) + data[1:9], data[9:], b"\x02")
+            except Exception:
+                if self.seen:
+                    raise  # altered on the way
+                return None  # still under the keys of the greeting before
+            self.seen, self.heard = count, time.time()
+            if plain[:1] == b"K":
+                had = int.from_bytes(plain[1:5], "big")
+                with self.lock:
+                    while self.unacked and self.unacked[0][0] <= had:
+                        self.unacked.popleft()
+            elif plain[:1] == b"R":
+                number = int.from_bytes(plain[1:5], "big")
+                if number > self.got:
+                    self.got = number
+                    self.hand_on(plain[5:])
+                else:
+                    self.acked = -1  # it came twice: only say again that it is here
+            else:
+                self.hand_on(plain)
+        return None
+
+    def hand_on(self, plain):
+        if plain[:1] == b"J":
+            what = json.loads(plain[1:])
+            if isinstance(what, dict):
+                self.note_in(what)
+        elif plain[:1] == b"A" and self.sound and self.ready:
+            self.sound(plain[1], plain[2:])
+        elif plain[:1] == b"P" and self.photo and self.ready:
+            self.photo(plain[1], plain[2:])
+
+    def raw(self, kind, body):
+        """Encrypt and send one message now. Only the sender thread does this, so the numbers go out in order."""
+        try:
+            with self.lock:
+                if not (self.send_key and self.ws):
+                    return
+                self.sent += 1
+                count, ws = self.sent.to_bytes(8, "big"), self.ws
+                sealed = b"\x02" + count + self.send_key.encrypt(bytes(4) + count, kind + body, b"\x02")
+            ws.send(sealed)
+            self.bytes += len(sealed)
+            self.spoke = time.time()
+        except Exception:
+            pass  # the link is down; run() notices and dials again
 
     def sender(self):
         while not self.stop.is_set() or not self.out.empty():
             try:
-                kind, body = self.out.get(timeout=0.5)
+                item = self.out.get(timeout=0.3)
             except queue.Empty:
+                item = None
+            if self.ready and self.rel and (self.got != self.acked or time.time() - self.spoke > 3.5):
+                self.acked = self.got
+                self.raw(b"K", self.got.to_bytes(4, "big"))  # what is here, and that this end is alive
+            if item is None:
                 continue
-            try:
+            if item[0] == "admit":
+                self.let_through(item[1])
+                continue
+            kind, body = item[0], item[1]
+            if len(item) > 2:
+                self.raw(kind, body)
+            elif kind in (b"D", b"I"):
+                if self.ready:
+                    self.raw(kind, body)  # a picture is only worth sending now
+            elif self.rel:
+                self.count += 1
                 with self.lock:
-                    if not (self.send_key and self.ws):
-                        continue
-                    self.sent += 1
-                    count = self.sent.to_bytes(8, "big")
-                    sealed = b"\x02" + count + self.send_key.encrypt(bytes(4) + count, kind + body, b"\x02")
-                    ws = self.ws
-                ws.send(sealed)
-                self.bytes += len(sealed)
-            except Exception:
-                pass  # the link is down; run() notices and dials again
+                    self.unacked.append((self.count, kind + body, time.time()))
+                if self.ready:
+                    self.raw(b"R", self.count.to_bytes(4, "big") + kind + body)
+            elif self.ready:
+                self.raw(kind, body)
+            else:
+                self.held.append((kind, body, time.time()))
+
+    def let_through(self, rel):
+        """The phone is in (again): first what it may have missed, then everything else in turn."""
+        now = time.time()
+        if rel and isinstance(rel.get("e"), int):
+            self.rel = True
+            had = int(rel.get("got") or 0) if rel.get("of") == self.me else 0
+            with self.lock:
+                again = [one for one in self.unacked if one[0] > had and now - one[2] < 60]
+                self.unacked = collections.deque(again, maxlen=500)
+            self.ready = True
+            for number, body, _at in again:
+                self.raw(b"R", number.to_bytes(4, "big") + body)
+        self.ready = True
+        held, self.held = list(self.held), collections.deque(maxlen=300)
+        for kind, body, at in held:
+            if now - at < 60:
+                self.out.put((kind, body))
 
 
 def portal_tell(**what):
@@ -14394,16 +14553,23 @@ def phone_session(device):
     def up(_check):
         view.update(on=False, got=0, sent=0)
 
-    def down():
+    def down():  # it has been gone for a while (a shorter gap is mended by the link itself, and nobody hears of it)
         if PORTAL["inside"]:
-            PORTAL.update(inside=False, looking=False, point=None)
+            PORTAL.update(inside=False, looking=False, point=None, left=time.time())
             events.put(("phone_out", name))
 
-    def let_in():
-        change_phones(lambda data: [phone.update(fails=0, last=time.time()) for phone in data["phones"] if phone["id"] == device["id"]])
-        PORTAL.update(inside=True, looking=True, point=None, device=device["id"], aloud=False)
-        link.note(t="in", pc=os.environ.get("COMPUTERNAME") or "your PC", screens=len(portal_screens()), working=auto_running,
+    def let_in(rel=None):
+        fresh = not PORTAL["inside"]
+        if isinstance(rel, dict) and link.theirs != rel.get("e"):
+            link.theirs, link.got = rel.get("e"), 0  # another visit, with a numbering of its own
+        if fresh:
+            change_phones(lambda data: [phone.update(fails=0, last=time.time()) for phone in data["phones"] if phone["id"] == device["id"]])
+            PORTAL.update(inside=True, looking=True, point=None, device=device["id"], aloud=False)
+        link.first(t="in", rel={"e": link.me, "got": link.got}, pc=os.environ.get("COMPUTERNAME") or "your PC", screens=len(portal_screens()), working=auto_running,
                   voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True)
+        link.admit(rel)
+        if not fresh:
+            return
         threading.Thread(target=ear_warm, daemon=True).start()
         threading.Thread(target=claude_talk_ready, daemon=True).start()
         events.put(("phone_in", name))
@@ -14455,7 +14621,7 @@ def phone_session(device):
                     return max(0, 5 - phone["fails"])
             return 0
         left = change_phones(mark)
-        link.note(t="wrong", left=left)
+        link.first(t="wrong", left=left)
         if not left:
             events.put(("pc_note", ("A phone was removed", f"Five wrong PINs were typed on {name}, so it can no longer "
                                                            "reach this PC.")))
@@ -14463,14 +14629,14 @@ def phone_session(device):
 
     def note(what):
         kind = what.get("t")
-        if kind == "pin" and not PORTAL["inside"]:
+        if kind == "pin" and not link.ready:
             known = next((phone for phone in load_phones()["phones"] if phone["id"] == device["id"]), None)
             if not known:
-                link.note(t="removed")
+                link.first(t="removed")
                 return link.end()
             good = hmac.compare_digest(pin_hash(str(what.get("pin"))[:12], known["salt"]), known["pin"])
-            return let_in() if good else wrong()
-        if not PORTAL["inside"]:
+            return let_in(what.get("rel")) if good else wrong()
+        if not link.ready:
             return  # nothing else is listened to before the PIN
         if kind == "text":
             events.put(("phone_said", str(what.get("text") or "").strip()[:4000]))
@@ -14595,8 +14761,9 @@ def phone_session(device):
         while not link.stop.wait(5):
             try:
                 rooms = phone_rooms()
-                if any(rooms[room]["id"] != device["id"] for room in phone_knocks(rooms)) and not link.stop.is_set():
-                    link.note(t="bye", text="Ace was opened somewhere else.")
+                # (one that is only waiting at its PIN does not push out the one in use)
+                if any(rooms[room]["id"] != device["id"] for room in phone_knocks(rooms, not PORTAL["inside"])) and not link.stop.is_set():
+                    link.first(t="bye", text="Ace was opened somewhere else.")
                     link.end()
             except Exception:
                 pass
@@ -14769,7 +14936,7 @@ def phone_pictures(link, view):
                 slow, pause = view["slow"], 0.5 if view["slow"] else 0.08 if now - moved < 3 else 0.2
                 room = min(1_500_000.0, room + (now - room_at) * (40_000 if slow else 150_000))
                 room_at = now
-                if not (PORTAL["inside"] and link.open and view["on"]):
+                if not (PORTAL["inside"] and link.ready and view["on"]):
                     pause = 0.2
                     continue
                 if not view.get("parts"):
@@ -14845,9 +15012,11 @@ def phone_rooms():
     return rooms
 
 
-def phone_knocks(rooms):
-    with urllib.request.urlopen(PORTAL_URL + "/api/ws?look=" + ",".join(rooms), timeout=12) as reply:
-        return [room for room in json.loads(reply.read().decode("utf-8")).get("knock") or [] if room in rooms]
+def phone_knocks(rooms, waiting=True):
+    """The rooms in which a phone is at the door. waiting: also those where its PIN is not typed yet."""
+    with urllib.request.urlopen(PORTAL_URL + "/api/ws?v=2&look=" + ",".join(rooms), timeout=12) as reply:
+        found = json.loads(reply.read().decode("utf-8"))
+    return [room for room in (found.get("knock") or []) + ((found.get("soft") or []) if waiting else []) if room in rooms]
 
 
 phone_look = threading.Event()  # set: look for a phone at the door now
@@ -14900,11 +15069,12 @@ def clip_to_phone():
 def portal_loop():
     """Worker thread: while the portal is on, ask the relay now and then whether one of this PC's phones is at
     the door. Nothing on the web can open a connection to this PC; it is always this PC that goes and looks."""
-    wait = 8.0
+    wait = 2.0  # (the phone may be waiting for this PC to have started)
     while True:
         phone_look.wait(wait)
         phone_look.clear()
-        wait = 2.0 if time.time() - PORTAL.get("buzzed", 0.0) < 60 else 8.0  # (just buzzed: they are likely on their way)
+        now = time.time()  # just buzzed, or it was here a moment ago: it is likely on its way (back)
+        wait = 2.0 if now - PORTAL.get("buzzed", 0.0) < 60 else 2.5 if now - PORTAL.get("left", 0.0) < 300 else 7.0
         try:
             if not options["portal"] or options["safe"]:
                 continue
@@ -14912,7 +15082,7 @@ def portal_loop():
             if not rooms:
                 continue
             knocking = phone_knocks(rooms)
-            PORTAL["state"] = ""
+            PORTAL.update(state="", trouble=0)
             for room in knocking:
                 device = rooms[room]
                 if device["key"] == device.get("next"):  # it has its new key: the old one is done with
@@ -14923,7 +15093,8 @@ def portal_loop():
                 wait = 1.0
         except Exception as error:
             PORTAL["state"] = type(error).__name__
-            wait = 45.0
+            PORTAL["trouble"] = PORTAL.get("trouble", 0) + 1
+            wait = min(45.0, 4.0 * PORTAL["trouble"])  # no internet, most likely: again soon at first, then less often
 
 
 def qr_code(text):
@@ -16423,6 +16594,8 @@ class AnswerBox:
             window.destroy()
 
         def let_in(name, pin):
+            if state.get("reply") and not state["done"]:
+                return link.first(**state["reply"])  # the answer was lost on the way: the phone asked again
             if state["done"] or state.get("used"):
                 return
             state["used"] = True
@@ -16430,7 +16603,8 @@ class AnswerBox:
             change_phones(lambda data: data["phones"].append({
                 "id": fresh, "name": name, "key": key.hex(), "salt": salt, "pin": pin_hash(pin, salt), "fails": 0,
                 "added": time.time(), "last": 0}))
-            link.note(t="paired", key=url_key(key.hex()), pc=os.environ.get("COMPUTERNAME") or "your PC")
+            state["reply"] = {"t": "paired", "key": url_key(key.hex()), "pc": os.environ.get("COMPUTERNAME") or "your PC"}
+            link.first(**state["reply"])
             events.put(("pc_note", ("A phone was connected", f"{name} can now see this screen and give Ace jobs. Not you? "
                                                              "Remove it in Settings, Phone.")))
             self.build_settings()
