@@ -16,6 +16,8 @@ turned into words, and words into speech, on the PC itself.
 | `site/build.sh`, `packer/`, `stub/`, `setup/`, `wheels.txt` | How the exe and the installer are made |
 | `site/release.sh` | What a deployment runs to publish a new version |
 | `portal/` | The phone page at my.sayace.app, and the relay between a phone and the PC |
+| `portal/api/reports.js`, `tools/reports.py` | Problem reports: where Ace sends them, and how to read them |
+| `CLAUDE.md` | How Claude works on Ace: reports first, what never changes, how a version is shipped |
 | `tests/` | See `tests/README.md` |
 | `build.py` | Checks, builds and releases |
 

@@ -25,7 +25,7 @@ async function kept(mode, act) { const db = await store(); return new Promise((y
 const u32 = n => new Uint8Array([n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255]), n32 = b => (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
 class Link {
   constructor(keys, on, soft = false) {
-    Object.assign(this, { keys, on, soft, open: false, ready: false, closed: false, ws: null, next: null, wait: 0, tries: 0, alone: 0, knocked: 0, lostAt: Date.now(), told: false, far: false,
+    Object.assign(this, { keys, on, soft, open: false, ready: false, closed: false, ws: null, next: null, wait: 0, tries: 0, alone: 0, knocked: 0, lostAt: Date.now(), told: false, far: false, lost60: false,
       me: crypto.getRandomValues(new Uint32Array(1))[0], theirs: null, rel: false, seq: 0, got: 0, acked: 0, unacked: [], held: [], heard: 0, spoke: 0 });
     this.dial(); this.beat = setInterval(() => this.tend(), 400);
   }
@@ -64,6 +64,7 @@ class Link {
     if (this.ready && this.rel && (this.got !== this.acked || now - this.spoke > 3500)) { this.acked = this.got; this.raw(75, u32(this.got)); }
     if (!this.ready && !this.told && now - this.lostAt > 2500) { this.told = true; this.on.down(); }
     if (!this.ready && !this.far && now - this.lostAt > 14000) { this.far = true; if (this.on.far) this.on.far(); }
+    if (!this.ready && !this.lost60 && now - this.lostAt > 60000) { this.lost60 = true; if (this.on.gone) this.on.gone(); }
   }
   end() { this.closed = true; clearInterval(this.beat); for (const ws of [this.ws, this.next]) if (ws) this.leave(ws); }
   async take(ws, data) {
@@ -107,7 +108,7 @@ class Link {
   }
   // Let in: from here everything goes through. rel: the PC numbers messages too, and got is the last of ours it has.
   admit(rel) {
-    const now = Date.now(); Object.assign(this, { ready: true, told: false, far: false, heard: now });
+    const now = Date.now(); Object.assign(this, { ready: true, told: false, far: false, lost60: false, heard: now });
     if (rel) {
       if (this.theirs !== rel.e) { this.theirs = rel.e; this.got = 0; }
       this.rel = true; this.unacked = this.unacked.filter(m => m[0] > rel.got && now - m[2] < 30000);   // what is older than that is no longer meant
@@ -184,13 +185,14 @@ function reach(keys) {   // a page left at the PIN lets go of the PC after two m
   link = new Link(keys, {
     up() { if (typed) { if (!inside) state("Checking your PIN"); hello(); } },
     down() { if (!typed) return; state(pc.was ? "Reconnecting" : "Reaching your PC"); inside = false; unmark(); },
-    far() { if (typed) state("Can't reach your PC. Is it on and online?"); else $("gateNote").textContent = "Your PC isn't answering yet. Is it on and online?"; }, picture: draw, parts, voice: play, file: filePiece,
+    far() { const w = prefs.wakes ? "Opening Ace on your PC. This can take half a minute." : "Can't reach your PC. Is it on and online?"; if (typed) state(w); else $("gateNote").textContent = w; },
+    gone() { const w = "Can't reach your PC. It has to be on, awake and online."; if (typed) state(w); else $("gateNote").textContent = w; }, picture: draw, parts, voice: play, file: filePiece,
     note(n) {
       if (n.t === "wrong") { link.end(); hang(); return n.left ? askPin(keys, `That PIN is not right. ${n.left} ${n.left === 1 ? "try" : "tries"} left.`) : forget("Too many wrong PINs, so your PC removed this phone. Connect it again from the PC."); }
       if (n.t === "removed") { link.end(); hang(); return forget("This phone was removed on your PC."); }
       if (n.t === "bye" && !typed) return link.end();
       if (n.t === "bye") { link.end(); hang(); return askPin(keys, n.text || "Your PC ended the connection."); }
-      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; working(n.working); show("again", !!n.restart); if (inside) { look(); return; } inside = pc.was = true; pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
+      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } if (inside) { look(); return; } inside = pc.was = true; pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
       if (n.t === "home") return homeReady(n.key);
       if (n.t === "clip") return clip.got && clip.got(n.text || "");
       if (n.t === "key") return void keysFrom(b64(n.key)).then(k => kept("readwrite", s => s.put({ ...k, name: pc.name }, "pc")));

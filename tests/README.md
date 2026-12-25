@@ -1,6 +1,6 @@
 # Tests
 
-Three kinds, from quick to slow.
+From quick to slow.
 
 `unit/` runs anywhere with plain Python. Each file pulls the functions it needs out of `screen_answer.pyw`, so it always
 tests the code in this repository. `test_xlsx.py` also needs `pip install openpyxl` (for the test only, never for Ace).
@@ -18,6 +18,14 @@ drivers expect a rig at `/opt/ace-rig`:
 `one.sh PREFIX DISPLAY DRIVER PART NAME SECONDS` runs one driver, and what it prints lands in `r51_NAME.out`.
 `run.sh` runs all of them on three prefixes side by side and prints a line for each. Never run two drivers on one prefix
 at the same time, or more than three in all: the voice tests are timed, and a busy machine makes them fail for no reason.
+
+`reports/` tests the problem reports. The first three need no Windows, only node, Playwright and Python; a stand-in keeps the
+reports in memory, so nothing reaches the real site.
+
+    cd tests/reports && node server_test.js ../../portal && node page_test.js ../../portal 8955 /tmp && python3 tool_test.py
+
+The `e_*.py` files there are drivers for `wine/`: start `node serve.js ../../portal PORT SHA` first, then run them with
+`E_PORT` set to that port and `E_ADMIN` to the key SHA was made from.
 
 `phone/` opens the phone page in an emulated iPhone, talks to a real Ace under Wine through the real relay code, and
 checks both ends. `voice/` measures how well speech is heard, with public recordings that are not kept here (CREMA-D and

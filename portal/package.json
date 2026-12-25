@@ -1,1 +1,1 @@
-{ "name": "ace-portal", "private": true, "version": "1.0.0", "engines": { "node": "22.x" }, "dependencies": { "ws": "8.18.0", "jsqr": "1.4.0" } }
+{ "name": "ace-portal", "private": true, "version": "1.0.0", "engines": { "node": "22.x" }, "dependencies": { "ws": "8.18.0", "jsqr": "1.4.0", "@vercel/blob": "3.0.1" } }

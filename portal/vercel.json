@@ -1,6 +1,10 @@
 {
   "framework": null, "buildCommand": "node -e \"require('fs').copyFileSync(require.resolve('jsqr'),'public/jsqr.js')\"", "outputDirectory": "public", "fluid": true, "regions": ["iad1"],
-  "functions": { "api/ws.js": { "maxDuration": 300 } },
+  "functions": { "api/ws.js": { "maxDuration": 300 }, "api/reports.js": { "maxDuration": 30 } },
+  "rewrites": [
+    { "source": "/reports", "destination": "/reports.html" }, { "source": "/reports.json", "destination": "/api/reports?as=json" },
+    { "source": "/reports.txt", "destination": "/api/reports?as=text" }
+  ],
   "headers": [{ "source": "/(.*)", "headers": [
     { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' wss:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
     { "key": "Permissions-Policy", "value": "microphone=(self), camera=(self), geolocation=()" },
