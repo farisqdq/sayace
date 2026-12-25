@@ -14737,7 +14737,7 @@ class PhoneLink:
         self.out, self.open, self.stop, self.bytes = queue.Queue(), False, threading.Event(), 0
         self.ws = self.send_key = self.read_key = self.mine = None
         self.lock = threading.Lock()
-        self.early, self.met = [], False
+        self.spare, self.crew, self.met = [], [], False  # spare: (when, a socket on which the phone was found)
         self.ready = False  # the phone at the other end has given its PIN on this socket (always so while pairing)
         self.me, self.theirs = int.from_bytes(os.urandom(4), "big"), None
         self.count, self.got, self.acked, self.rel = 0, 0, 0, False  # our numbering, the last of theirs, whether they number too
@@ -14763,11 +14763,12 @@ class PhoneLink:
         self.stop.set()
 
     def dial_all(self, stay=2.5, count=5):
-        """Dial several sockets at once and return the one on which the phone is, or None when it is on none within
-        stay seconds. Two that reach the same copy of the relay end the older one, so what stays covers every copy."""
+        """Dial several sockets at once and return one on which the phone is, or None when it is on none within stay
+        seconds. Two that reach the same copy of the relay end the older one, and any of them can be late. So each one
+        on which the phone was found is kept in spare until it is clear which of them lives."""
         from websockets.sync.client import connect
         address = PORTAL_URL.replace("http", "ws", 1) + f"/api/ws?room={self.room}&as=pc"
-        socks, lock, trouble, over = [], threading.Lock(), [], [False]
+        socks, trouble, found = [], [], len(self.spare)
 
         def one():
             try:
@@ -14776,43 +14777,42 @@ class PhoneLink:
             except Exception as error:
                 trouble.append(error)
                 return
-            with lock:
-                if not over[0]:
-                    return socks.append(ws)
-            ws.close()  # too late: the others were used
-        for _ in range(count):
-            threading.Thread(target=one, daemon=True).start()
+            socks.append(ws)
+            born = time.time()
+            try:
+                while not self.stop.is_set() and time.time() - born < (0.5 if self.spare or self.open else stay):
+                    try:
+                        data = ws.recv(timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    if isinstance(data, str) and json.loads(data).get("peer"):
+                        self.spare.append((time.time(), ws))
+                        return
+            except Exception:
+                pass  # another one took its place
+            ws.close()
+        self.crew = [threading.Thread(target=one, daemon=True) for _ in range(count)]
+        for thread in self.crew:
+            thread.start()
         end, first = time.time() + 9, 0.0
-        while len(socks) + len(trouble) < count and time.time() < end and not (first and time.time() - first > 0.8):
+        while len(self.spare) <= found and time.time() < end and any(thread.is_alive() for thread in self.crew):
             first = first or (time.time() if socks else 0.0)
+            if self.stop.is_set() or first and time.time() - first > stay:
+                break
             time.sleep(0.02)
-        with lock:
-            over[0] = True
         if not socks:
             PORTAL["state"] = type(trouble[0]).__name__ if trouble else "TimeoutError"
             raise trouble[0] if trouble else TimeoutError("the relay did not answer")
         PORTAL["state"] = ""
-        winner, end = None, time.time() + stay
-        while socks and not winner and time.time() < end and not self.stop.is_set():
-            for ws in list(socks):
-                try:
-                    data = ws.recv(timeout=0.04)
-                    if isinstance(data, str) and json.loads(data).get("peer"):
-                        self.early = []
-                        try:  # one that was replaced a moment ago still has this message, and then its end
-                            self.early.append(ws.recv(timeout=0.15))
-                        except TimeoutError:
-                            pass
-                        winner = ws
-                        break
-                except TimeoutError:
-                    continue
-                except Exception:
-                    socks.remove(ws)
-        for ws in socks:
-            if ws is not winner:
-                threading.Thread(target=ws.close, daemon=True).start()
-        return winner
+        return self.spare.pop()[1] if self.spare else None
+
+    def relief(self):
+        """When the socket in use has ended: another one on which the phone was found a moment ago, or None. The one that
+        took its place may still be on its way."""
+        end = time.time() + 0.5
+        while not self.spare and time.time() < end and any(thread.is_alive() for thread in self.crew):
+            time.sleep(0.02)
+        return self.spare.pop()[1] if self.spare else None
 
     def run(self, patience):
         """Stay on the relay until ended, or until no phone has been there for patience seconds."""
@@ -14821,7 +14821,7 @@ class PhoneLink:
         threading.Thread(target=self.sender, daemon=True).start()
         while not self.stop.is_set() and time.time() - seen < patience:
             try:
-                ws = ws or self.dial_all()
+                ws = ws or self.relief() or self.dial_all()
                 if not ws:
                     continue  # nobody on any copy: dial again, for there may be new ones
                 wait, newer = 0.5, self.serve(ws)
@@ -14838,17 +14838,26 @@ class PhoneLink:
                 seen, self.met = time.time(), False
             self.lost()
         self.stop.set()
+        self.drop_spare(0)
         self.down()
+
+    def drop_spare(self, age):
+        """Hang up what is not in use. One on the same copy as a socket that works is gone already, so these are elsewhere."""
+        for each in [each for each in self.spare if time.time() - each[0] >= age]:
+            self.spare.remove(each)
+            threading.Thread(target=each[1].close, daemon=True).start()
 
     def serve(self, ws):
         """Talk over this socket until the phone leaves this copy of the relay or the line dies (returns None), or until a
         newer socket has taken over (returns that one)."""
         born, gone, tried = time.time(), 0.0, 0.0
-        self.ws, self.heard, early, self.early = ws, born, self.early, []
+        self.ws, self.heard = ws, born
         self.take(ws, '{"peer": true}')
         while not self.stop.is_set():
             now = time.time()
             self.met = self.met or self.open
+            if self.spare and self.open and now - born > 2:
+                self.drop_spare(2)
             if gone and now - gone > 0.9 or not self.open and not gone and now - born > 7 or (
                     self.ready and self.rel and now - self.heard > 13):
                 return None
@@ -14858,7 +14867,7 @@ class PhoneLink:
                 if newer:
                     return newer
             try:
-                data = early.pop(0) if early else ws.recv(timeout=0.3)
+                data = ws.recv(timeout=0.3)
             except TimeoutError:
                 continue
             there = self.take(ws, data)

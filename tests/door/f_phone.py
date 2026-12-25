@@ -1,6 +1,7 @@
 # A phone as the page does it: knocks, meets the PC on the relay, gives the PIN. Run on Linux.
 import asyncio, hashlib, hmac, json, os, sys, time, urllib.request
 from pathlib import Path
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -21,20 +22,22 @@ async def visit(main):
                 try: data = await asyncio.wait_for(ws.recv(), 3)
                 except asyncio.TimeoutError:
                     if not inside: knock()
-                    if not inside and time.time() - born > 17: break
+                    if not inside and time.time() - born > 17 or not inside and mine and time.time() - met > 6: break
                     continue
                 except Exception:
                     break
                 if isinstance(data, str):
+                    out = inn = None   # (as the page does: each time the two meet, they start afresh)
                     if json.loads(data).get("peer"):
-                        mine = os.urandom(16); await ws.send(b"\x01" + mine + tag(b"phone", mine))
+                        mine, met = os.urandom(16), time.time(); await ws.send(b"\x01" + mine + tag(b"phone", mine))
                 elif data[:1] == b"\x01" and len(data) == 33:
                     salt = mine + data[1:17]
                     out, inn = AESGCM(derive(main, b"phone to pc", 32, salt)), AESGCM(derive(main, b"pc to phone", 32, salt))
                     sent += 1; count = sent.to_bytes(8, "big")
                     await ws.send(b"\x02" + count + out.encrypt(bytes(4) + count, b"J" + json.dumps({"t": "pin", "pin": "1234"}).encode(), b"\x02"))
                 elif data[:1] == b"\x02" and inn:
-                    plain = inn.decrypt(bytes(4) + data[1:9], data[9:], b"\x02")
+                    try: plain = inn.decrypt(bytes(4) + data[1:9], data[9:], b"\x02")
+                    except InvalidTag: continue   # still under the keys of the greeting before
                     if plain[:1] == b"J":
                         note = json.loads(plain[1:])
                         if note["t"] == "in": inside = True; log("in")
