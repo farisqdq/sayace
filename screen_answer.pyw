@@ -305,17 +305,28 @@ def keep_awake(wanted):
             log_error("keeping the PC awake")
 
 
-def wait_for_user(limit=45.0, calm=1.2):
-    """Wait until the user has left the mouse and keyboard alone for a moment (or the limit passes, or the
-    job is stopped), so a job on the real screen does not fight their hands."""
-    end = time.time() + limit
+def wait_for_user(calm=0.5, limit=8.0, typing=30.0, late=None):
+    """Wait for a short gap in what the user does with the mouse and keyboard, so a job on the real screen does not
+    fight their hands. Half a second will do. Somebody who is typing is waited for longer than somebody who moves the
+    mouse, because their words would land in the wrong window. late is called once when it takes a while."""
     kernel = ctypes.windll.kernel32
     kernel.GetTickCount.restype = ctypes.c_uint
-    while time.time() < end and not auto_stop.is_set():
-        seen = last_input()
+    start, keys, last, mouse = time.time(), 0.0, last_input(), mouse_point()
+    while not auto_stop.is_set():
+        seen, here, now = last_input(), mouse_point(), time.time()
         if not seen or ((kernel.GetTickCount() - seen) & 0xFFFFFFFF) >= calm * 1000:
             return
-        time.sleep(0.1)
+        if seen != last and here == mouse:
+            keys = now  # something was pressed, and the mouse did not move: most likely a key
+        last, mouse = seen, here
+        if now - start >= (typing if now - keys < 2 else limit):
+            return
+        if late and now - start > 1.5:
+            late()
+            late = None
+        time.sleep(0.05)
+
+
 AUTO_LOG = Path(os.environ.get("APPDATA", Path.home())) / "ScreenAnswer" / "auto_log.txt"
 MODES = {
     "answer": ("Answer the question", ANSWER_TASK),
@@ -1662,6 +1673,68 @@ def window_elements(hwnd=None, limit=120, budget=0.6):
 window_elements.last_error = ""  # why the last read came back short, for the log
 
 
+def front_window():
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    return user32.GetForegroundWindow()
+
+
+def window_owner(window):
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+    return owner.value
+
+
+def top_windows():
+    """The windows that are on the screen now."""
+    found = set()
+    kind = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p)
+
+    def each(window, _):
+        if user32.IsWindowVisible(ctypes.c_void_p(window)):
+            found.add(window)
+        return True
+    user32.EnumWindows(kind(each), 0)
+    return found
+
+
+def bring_front(window):
+    """Give a window the keyboard. Windows only lets the program that was used last do so, which an empty mouse message
+    makes this one; when even that is refused, a tap of Alt does it. True when it is in front."""
+    if user32.IsIconic(ctypes.c_void_p(window)):
+        user32.ShowWindow(ctypes.c_void_p(window), 9)
+    for go in range(4):
+        if front_window() == window:
+            return True
+        if go == 3:
+            press_key(0x12)
+        elif go:
+            nothing = INPUT(type=0)
+            user32.SendInput(1, ctypes.byref(nothing), ctypes.sizeof(INPUT))
+        user32.SetForegroundWindow(ctypes.c_void_p(window))
+        user32.SetWindowPos(ctypes.c_void_p(window), ctypes.c_void_p(0), 0, 0, 0, 0, 0x4013)  # on top as well, nothing else about it
+        time.sleep(0.05)
+    return front_window() == window
+
+
+def spot_changed(before, rect, point, near=70):
+    """Does the place a job is about to click look different from the picture it was chosen on? Only what is around
+    that place counts: a video or a clock elsewhere is no reason to look again."""
+    try:
+        now = grab_screen(rect).convert("L")
+        then = Image.open(io.BytesIO(before)).convert("L").resize(now.size)
+        x, y = int(point[0] - rect[0]), int(point[1] - rect[1])
+        box = (max(0, x - near), max(0, y - near // 2), min(now.width, x + near), min(now.height, y + near // 2))
+        changed = ImageChops.difference(now.crop(box), then.crop(box)).point(lambda v: 255 if v > 60 else 0).histogram()[255]
+        return changed > 0.12 * (box[2] - box[0]) * (box[3] - box[1])
+    except Exception:
+        log_error("comparing the screen")
+        return True
+
+
+# what a job does on the screen itself, for which the user's hands have to be off it for a moment
+SCREEN_MOVES = ("click", "type", "replace", "secret", "select", "key", "drag", "scroll")
+
+
 class ScreenDevice:
     """The user's real screen, mouse and keyboard, with the same handles a Browser has, so a co-work job
     can run on whatever is in front of the user: any app, no extension, no special browser."""
@@ -1671,9 +1744,48 @@ class ScreenDevice:
         self.area = tuple(area)
         self.at = ((area[0] + area[2]) // 2, (area[1] + area[3]) // 2)
         self.title = "the screen"
+        # The user may go on using the PC. home is the window the job works in, guest the one the user moved to since:
+        # home comes to the front for the moment of a look or a click, and the keyboard then goes back to guest.
+        self.home, self.guest, self.known, self.mark = window, None, set(), 0
 
     def rect(self):
         return self.area
+
+    def settle_in(self):
+        """Before a look: the job's window in front again when the user is in another one of theirs. Any other window
+        that is in front by now is one the job opened, and is where it goes on."""
+        front = front_window()
+        if front == CHAT_WINDOW["handle"] and self.home:
+            pass
+        elif self.guest and front == self.guest:
+            if not self.come():
+                self.home, self.guest = front, None  # its window is gone: go on with what is there
+        elif front:
+            self.home = front
+        self.known = top_windows()
+
+    def shared(self):
+        """Has the user moved to another window of theirs since the last look? One the job opened itself is new, or
+        belongs to the same program, and is no such thing."""
+        front = front_window()
+        if not front or not self.home or front in (self.home, CHAT_WINDOW["handle"]):
+            return False
+        return front in self.known and window_owner(front) not in (window_owner(self.home), os.getpid())
+
+    def come(self):
+        """Bring the job's window to the front. False when it is gone, or will not come."""
+        if not self.home or not user32.IsWindow(ctypes.c_void_p(self.home)):
+            return False
+        if front_window() != self.home:
+            if not bring_front(self.home):
+                return False
+            time.sleep(0.15)  # drawn again, where the user's window was over it
+        return True
+
+    def leave(self):
+        """Give the user their own window back."""
+        if self.guest and user32.IsWindow(ctypes.c_void_p(self.guest)) and front_window() == self.home:
+            bring_front(self.guest)
 
     def image(self):
         return grab_screen(self.area)
@@ -1681,25 +1793,27 @@ class ScreenDevice:
     def click(self, x, y):
         self.at = (x, y)
         click_at(x, y)
+        self.mark = last_input()
         try:
             user32.WindowFromPoint.restype = ctypes.c_void_p
-            self.focus = user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))), 2)
+            self.home = self.focus = user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))), 2)
         except Exception:
             self.focus = None
 
     def refocus(self):
-        """Typing goes to the window in front. If the user has clicked into another window since the job's
-        last click, click the job's spot again first, so the typing lands where it should."""
+        """Typing goes to the window in front. If the user has gone to another window since the job's last action, the
+        job's window comes back first, so the typing lands where it should."""
         try:
-            user32.GetForegroundWindow.restype = ctypes.c_void_p
-            front = user32.GetForegroundWindow()
-            if getattr(self, "focus", None) and front != self.focus:
-                click_at(*self.at)
-                time.sleep(0.15)
-            elif front and front == CHAT_WINDOW["handle"] and self.window:
+            front = front_window()
+            if getattr(self, "focus", None) and front != self.focus and self.mark and last_input() != self.mark and self.shared():
+                self.guest = front
+                if not self.come():
+                    click_at(*self.at)
+                    time.sleep(0.15)
+            elif front and front == CHAT_WINDOW["handle"] and (self.home or self.window):
                 # nothing clicked yet and the keyboard is still in the chat the user typed the job into:
                 # hand it back to the window they were in, or the job's typing would land in the chat
-                user32.SetForegroundWindow(ctypes.c_void_p(self.window))
+                bring_front(self.home or self.window)
                 time.sleep(0.2)
         except Exception:
             log_error("co-work refocus")
@@ -11508,6 +11622,14 @@ def run_task(task, hand_in_freely=False, context=""):
                 summary = "Stopped."
                 break
             events.put(("task_now", "Looking at your screen" if browser else "Having a look"))
+            sharing = browser if browser and browser.real and options["yield"] and hasattr(browser, "settle_in") else None
+            if sharing and not camera_shot:
+                if sharing.guest:
+                    wait_for_user()
+                try:
+                    sharing.settle_in()
+                except Exception:
+                    log_error("sharing the screen")
             input_before = last_input()  # anything after this reading is the user's own hand, not the job's
             rect, png, items, page = (0, 0, 1000, 1000), blank_png(), [], "no browser tab is connected (the picture is blank)"
             words = ""
@@ -11572,6 +11694,9 @@ def run_task(task, hand_in_freely=False, context=""):
             if cleared:  # said once, on the turn right after the approval, so the action is not repeated later
                 ask += "\nThe user has just approved this, so do it now: " + approved[-1]
             events.put(("task_now", "Working out what to do next"))
+            if sharing and sharing.guest:
+                sharing.leave()  # it has seen what it needs: the user can go on in their own window
+                input_before = last_input()
             move, who = task_move(client, config, png, ask)
             if auto_stop.is_set():
                 summary = "Stopped."
@@ -11583,16 +11708,33 @@ def run_task(task, hand_in_freely=False, context=""):
                 renoted, cleared = renoted + 1, False
                 continue
             renoted = 0
-            if (options["yield"] and browser and browser.real and input_before and last_input() != input_before
-                    and yielded < 2 and str(move.get("action", "")).lower().strip() not in ("done", "ask")):
-                # The user used the mouse or keyboard while this look was being thought about: what was
-                # decided may no longer fit the screen. Their input comes first; wait, then look again.
-                yielded += 1
-                events.put(("task_step", "You're using the PC, so I'll wait"))
-                wait_for_user()
-                steps.append("the user used the mouse or keyboard themselves just now: look at the screen afresh "
-                             "before acting, since it may have changed")
-                continue
+            if (sharing and (sharing.guest or input_before and last_input() != input_before)
+                    and str(move.get("action", "")).lower().strip() in SCREEN_MOVES):
+                # The user is using the PC as well. A gap of half a second is enough to work in. What was decided still
+                # holds as long as the place it is meant for looks the same; only when it does not is a new look needed.
+                wait_for_user(late=lambda: events.put(("task_step", "You're using the PC. I'll go on when you pause for a second")))
+                if auto_stop.is_set():
+                    summary = "Stopped."
+                    break
+                again = False
+                try:
+                    if sharing.shared():
+                        sharing.guest = front_window()
+                    if sharing.guest and front_window() == sharing.guest:
+                        again = not sharing.come()
+                    elif front_window() == sharing.home:
+                        sharing.guest = None  # the user is in the job's window themselves
+                    elif front_window() != CHAT_WINDOW["handle"]:
+                        again = True  # a new window: opened by the job a moment ago, or by the user
+                    spot = None if isinstance(move.get("target"), int) else screen_point(move.get("point"), rect)
+                    again = again or bool(spot and spot_changed(png, rect, spot))
+                except Exception:
+                    log_error("sharing the screen")
+                    again = True
+                if again and yielded < 2:
+                    yielded += 1
+                    steps.append("the user is using the PC too and the screen changed: look at it afresh before acting")
+                    continue
             yielded = 0
             action, note = str(move.get("action", "")).lower().strip(), " ".join(str(move.get("note", "")).split())[:900]
             text, content = str(move.get("text") or ""), str(move.get("content") or "")
@@ -12009,8 +12151,20 @@ def run_task(task, hand_in_freely=False, context=""):
         log_error("task")
         summary = f"Stopped: {type(e).__name__}: {e}"
     finally:
+        try:
+            if browser and browser.real and getattr(browser, "guest", None):
+                browser.leave()
+        except Exception:
+            log_error("sharing the screen")
         busy.clear()
-    events.put(("task_done", (task, steps, limit_stop(task, summary), who)))
+    summary = limit_stop(task, summary)
+    if summary == "Stopped." and time.time() - STOP_WHY["at"] < 20:
+        summary = STOP_WHY["text"]
+    events.put(("task_done", (task, steps, summary, who)))
+
+
+STOP_WHY = {"at": 0.0, "text": ""}  # why the last job was stopped, when it was not by a button
+
 
 DECK_ACCENTS = {"blue": "2F6FED", "green": "1E8E5A", "red": "D64545", "orange": "E07B1A", "purple": "7A4FD6",
                 "teal": "0F8B8D"}
@@ -17615,7 +17769,7 @@ class AnswerBox:
                         and self.start_listening(follow=True))
 
     def watch_escape(self):
-        """Esc pressed twice within a second stops whatever Ace is doing: a job, talking, listening."""
+        """Esc pressed twice, as quick as a double click, stops whatever Ace is doing: a job, talking, listening."""
         global speaking
         down = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
         if down and not self.esc_down:
@@ -17623,7 +17777,7 @@ class AnswerBox:
                 talking = speaking is not None and speaking.poll() is None
             except Exception:
                 talking = False
-            if time.time() - self.esc_last < 1.0 and (auto_running or busy.is_set() or self.listening or talking):
+            if time.time() - self.esc_last < 0.55 and (auto_running or busy.is_set() or self.listening or talking):
                 self.esc_last = 0.0
                 voice_stop.set()
                 if talking:
@@ -17633,10 +17787,11 @@ class AnswerBox:
                     self.follow_job = None
                 auto_stop.set()
                 if auto_running:
+                    STOP_WHY.update(at=time.time(), text="Stopped, because you pressed Esc twice. Say \"carry on\" and I'll keep going.")
                     self.stop_task()
                 self.ring_flash = (BAD, time.time() + 0.9)
-                self.voice_hud("Stopped.")
-                self.root.after(1500, lambda: self.listening or self.voice_hud())
+                self.voice_hud("Stopped. You pressed Esc twice.")
+                self.root.after(2500, lambda: self.listening or self.voice_hud())
             else:
                 self.esc_last = time.time()
         self.esc_down = down
@@ -18860,8 +19015,8 @@ class AnswerBox:
         row("Reads button names", on(options["names"]), flip("names"), shade(options["names"]),
             hint="On the real screen, asks Windows what the buttons and fields are called and clicks them by name, "
                  "which is surer than aiming at a picture. Password boxes are never read. Off in Safe mode.")
-        row("Waits while you use the PC", on(options["yield"]), flip("yield"), shade(options["yield"]),
-            hint="On the real screen, your mouse and keyboard come first: it pauses, then looks again before acting.")
+        row("Shares the PC with you", on(options["yield"]), flip("yield"), shade(options["yield"]),
+            hint="On the real screen, your mouse and keyboard come first: a job goes on in the short gaps, and gives your window back.")
         row("Countdown before risky steps", f"{options['countdown']} seconds" if options["countdown"] else "Off",
             change(lambda: options.__setitem__("countdown", {0: 3, 3: 4, 4: 6, 6: 10, 10: 0}.get(options["countdown"], 4))),
             shade(bool(options["countdown"])),
@@ -19570,7 +19725,7 @@ class AnswerBox:
             portal_tell(t="work", on=False)
             record_job_done(summary)
             portal_tell(t="clear")
-            if (PORTAL["began"] or time.time() - self.job_began > 20) and summary != "Stopped.":
+            if (PORTAL["began"] or time.time() - self.job_began > 20) and not summary.startswith(("Stopped.", "Stopped, because you")):
                 buzz("That's done" if not (summary or "").startswith("Stopped") else "Ace had to stop", summary or "Finished.", "done")
             PORTAL["began"] = False
             auto_running = False
