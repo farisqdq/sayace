@@ -8,6 +8,7 @@ Only Python's standard library is used, and nothing here changes the source.
 """
 import ast
 import hashlib
+import json
 import pathlib
 import re
 import shutil
@@ -117,8 +118,8 @@ def release():
     publishes them only when their fingerprints match the ones written here; otherwise what is live stays."""
     def git(*words):
         return subprocess.run(["git", *words], cwd=HERE, check=True, capture_output=True).stdout
-    if git("status", "--porcelain", "--", "screen_answer.pyw", "site"):
-        raise SystemExit("Commit screen_answer.pyw and site/ first: a release is always a commit.")
+    if git("status", "--porcelain", "--", "screen_answer.pyw", "site", "portal"):
+        raise SystemExit("Commit screen_answer.pyw, site/ and portal/ first: a release is always a commit.")
     commit, out = git("rev-parse", "HEAD").decode().strip(), HERE / "release"
     if not git("branch", "-r", "--contains", commit).strip():
         raise SystemExit("Push first: the release is downloaded from the commit on GitHub.")
@@ -128,6 +129,18 @@ def release():
                     for name, path in (("screen_answer.txt", "screen_answer.pyw"), ("index.html", "site/index.html")))
     (out / "sums.txt").write_text(lines, encoding="utf-8")
     (out / "build.sh").write_text((HERE / "site" / "release.sh").read_text(encoding="utf-8").replace("@COMMIT@", commit), encoding="utf-8")
+    # the phone's site: the relay goes with the deployment itself, the page is downloaded from the commit
+    page = out / "portal"
+    (page / "api").mkdir(parents=True)
+    names = [name for name in git("ls-tree", "-r", "--name-only", "HEAD", "portal/public").decode().split() if name]
+    (page / "sums.txt").write_text("".join(f"{hashlib.sha256(git('show', f'{commit}:{name}')).hexdigest()}  {name[7:]}\n"
+                                           for name in names), encoding="utf-8")
+    (page / "build.sh").write_text((HERE / "portal" / "release.sh").read_text(encoding="utf-8").replace("@COMMIT@", commit), encoding="utf-8")
+    for name in ["package.json"] + [name[7:] for name in git("ls-tree", "-r", "--name-only", "HEAD", "portal/api").decode().split()]:
+        (page / name).write_bytes(git("show", f"{commit}:portal/{name}"))
+    setup = json.loads(git("show", f"{commit}:portal/vercel.json"))
+    setup["buildCommand"] = "bash build.sh"
+    (page / "vercel.json").write_text(json.dumps(setup, indent=1), encoding="utf-8")
     print(f"release/ is ready: Ace {version()}, commit {commit[:12]}\n{lines}", end="")
 
 
