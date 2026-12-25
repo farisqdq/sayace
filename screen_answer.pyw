@@ -5603,8 +5603,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.57: your phone opens Ace when it's closed, as long as this PC is on and awake. One word always says what Ace is "
-             "doing: Listening, Thinking, Talking, Working or Needs you. When something goes wrong it says why and what to do next. "
+WHATS_NEW = ("New in 5.57: your phone opens Ace when it's closed, as long as this PC is on and awake, and it no longer fails to connect "
+             "now and then. One word always says what Ace is doing: Listening, Thinking, Talking, Working or Needs you. When "
+             "something goes wrong it says why and what to do next. "
              "Say \"turn on problem reports\" and Claude hears about problems the moment they happen.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"

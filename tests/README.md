@@ -38,3 +38,6 @@ checks both ends. `voice/` measures how well speech is heard, with public record
 LibriSpeech).
 
 A GEMINI_API_KEY is only needed for the few parts that ask a real model. Keep it in the environment, never in a file.
+
+`tests/phone/link/late.py 0.2` puts a delay on one of the PC's five sockets (needs only node and Python, no Wine). The phone has
+to get in all the same, and with five dials.
