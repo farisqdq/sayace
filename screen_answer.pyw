@@ -5564,10 +5564,11 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.54: once you call, a bigger speech model hears you (Settings, Speech model), and \"Miller is M I L L E R\" "
-             "teaches it a name. The time, sums, the weather and \"open\" plus a bookmark's name answer at once. Jobs can repeat "
-             "weekly or monthly. New things to say: \"what did I miss\", \"what did you do today\", \"cite this\", \"add to my "
-             "rent sheet: ...\", \"back yourself up\", \"report a problem\". It says so when the Claude plan runs out.")
+WHATS_NEW = ("New in 5.55: the phone finds this PC in a second, mends a dropped line by itself, and no longer takes Ace's "
+             "voice for yours. Jobs go on while you use the PC. New things to say: \"snooze for an hour\", \"read my chapter to "
+             "me\", \"make cards from this page\" and then \"quiz me\", \"interview me for a barista job\", and after a job "
+             "\"save that as new invoice\", to have it done again later. Copy and paste between phone and PC, and photograph a "
+             "receipt to put it on your list.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"

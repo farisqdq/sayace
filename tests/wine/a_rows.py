@@ -67,7 +67,7 @@ def drive():
         def click(name):
             def go():
                 box.settings_page = "Startup"; box.build_settings()
-                for line in box.settings_rows.winfo_children():
+                for line in (lambda f: f(f, box.settings_rows))(lambda f, w: [x for c in w.winfo_children() for x in [c] + f(f, c)]):
                     kids = line.winfo_children()
                     if len(kids) == 2 and any(str(w.cget("text")) == name for w in kids[0].winfo_children()): root.update(); print("  row", name, "viewable", kids[1].winfo_viewable(), flush=True); kids[1].event_generate("<Button-1>"); return
                 print("no row", name, [str(w.cget("text")) for l in box.settings_rows.winfo_children() for k in l.winfo_children()[:1] for w in k.winfo_children()], flush=True)

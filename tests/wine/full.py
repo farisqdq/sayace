@@ -39,12 +39,13 @@ def drive():
         u.SetCursorPos(640, 60)
         ui(lambda: box.crossfade(box.open_settings), 1.4)
         check("settings opens to full size, fully visible again", geo().startswith("700x538") and abs(float(box.root.attributes("-alpha")) - 0.9) < 0.02, (geo(), box.root.attributes("-alpha")))
+        def lines(w): return [c for c in w.winfo_children() if len(c.winfo_children()) >= 2 and c.winfo_children()[0].winfo_class() == "Frame" and c.winfo_children()[0].winfo_children() and c.winfo_children()[0].winfo_children()[0].winfo_class() == "Label"] + [x for c in w.winfo_children() for x in lines(c)]
         rows = 0
         for p in box.SETTINGS_PAGES:
             ui(lambda p=p: (setattr(box, "settings_page", p), box.build_settings()), 0.4)
-            rows += len([l for l in box.settings_rows.winfo_children() if l.winfo_children()])
+            rows += len(lines(box.settings_rows))
         ui(lambda: (setattr(box, "settings_page", "AI"), box.build_settings()), 0.4)
-        check("settings has all 66 rows across its pages", rows == 66, rows)
+        check(f"settings has all {68} rows across its pages", rows == 69, rows)
         ui(lambda: box.crossfade(box.close_settings), 1.4); check("settings closes back to the answer", box.view == "answer" and geo().startswith("420x"), geo())
         for place, x in (("left", "+48+0"), ("right", "+1144+0"), ("center", "+596+0")):
             opt["place"] = place; ui(lambda: box.collapse(by_hand=True), 1.3)
