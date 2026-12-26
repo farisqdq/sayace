@@ -30,7 +30,7 @@ class Mic:
         w = cmd.split()
         if w[0] == "record": s.rec[w[1]] = [time.time(), None]
         elif w[0] == "status": 
-            x = s.get(time.time() - 0.05, time.time()); reply.value = str(max((abs(v) for v in x), default=0) // 256)
+            x = s.get(time.time() - 0.05, time.time()); reply.value = str(max((abs(v) for v in x), default=0))
         elif w[0] == "stop" and w[1] in s.rec: s.rec[w[1]][1] = time.time()
         elif w[0] == "save":
             a, b = s.rec[w[1]]
@@ -90,7 +90,7 @@ def drive():
             return f()
         for n, sp in enumerate(PEOPLE):
             other = clip("1044" if n % 2 else "1050", "IWL", "NEU", .9).tobytes(); look = engine.look(other)
-            V.update(mine=list(look) if n else None, now=look, weak=False, count=9); EAR["voice"] = 110
+            V.update(mine=list(look) if n else None, now=look, weak=False, count=9); EAR["voice"] = 28000
             mic.play(click()); ns["events"].put(("talk", None)); time.sleep(1.0)
             for k, (line, mood, gain) in enumerate((("IWW", "NEU", .25), ("TAI", "HAP", .3), ("MTI", "SAD", .2), ("WSI", "ANG", .5))):
                 got.clear(); mic.play(clip(sp, line, mood, gain)); wait(lambda: got, 8); said = " ".join(got)

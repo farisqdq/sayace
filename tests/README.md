@@ -41,6 +41,11 @@ list; `j_move.py` drags windows about while pictures are taken, and is started t
 (`J_PART` can also be `steady` or `wild`.) `k_join.py` checks where these three meet. `call.py`, `barge.py` and `noise.py` have to be run
 after any change, also one that has nothing to do with hearing: a name used twice once stopped Ace hearing anything.
 
+`ear1.py` says "hey Ace", "yo Ace" and "Ace" to a stand-in microphone (`E_LEVEL=raw|old|dead|error`: what Windows says about
+the loudness). `real_ears.sh PREFIX DISPLAY` does the same, and the Talk key, through a real recording device. Run it after any change
+to how sound is recorded: every other voice test replaces the microphone, and all of them passed while Ace was deaf on real PCs.
+Loudness is 0 to 32767 everywhere.
+
 `pages/` reads made-up pages in a real Chromium, with the scripts Ace uses:
 
     cd tests/pages && python3 scripts.py ../../screen_answer.pyw scripts.json && node run.js && python3 check.py && python3 browser.py 90

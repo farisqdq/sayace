@@ -29,7 +29,7 @@ class Mic:
         w = cmd.split()
         if w[0] == "record": s.rec[w[1]] = [time.time(), None]
         elif w[0] == "status": 
-            x = s.get(time.time() - 0.05, time.time()); reply.value = str(max((abs(v) for v in x), default=0) // 256)
+            x = s.get(time.time() - 0.05, time.time()); reply.value = str(max((abs(v) for v in x), default=0))
         elif w[0] == "stop" and w[1] in s.rec: s.rec[w[1]][1] = time.time()
         elif w[0] == "save":
             a, b = s.rec[w[1]]
