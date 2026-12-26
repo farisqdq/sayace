@@ -192,7 +192,7 @@ function reach(keys) {   // a page left at the PIN lets go of the PC after two m
       if (n.t === "removed") { link.end(); hang(); return forget("This phone was removed on your PC."); }
       if (n.t === "bye" && !typed) return link.end();
       if (n.t === "bye") { link.end(); hang(); return askPin(keys, n.text || "Your PC ended the connection."); }
-      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } if (inside) { look(); return; } inside = pc.was = true; pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
+      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } pc.photo = +n.photo || 0; if (inside) { look(); sendShots(true); return; } inside = pc.was = true; setTimeout(() => sendShots(true), 0); pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
       if (n.t === "home") return homeReady(n.key);
       if (n.t === "clip") return clip.got && clip.got(n.text || "");
       if (n.t === "key") return void keysFrom(b64(n.key)).then(k => kept("readwrite", s => s.put({ ...k, name: pc.name }, "pc")));
@@ -319,17 +319,37 @@ function placeMark() {   // the buttons stay on the screen, and clear of the cha
   d.style.left = Math.max(8, Math.min(s.clientWidth - w - 8, x - w / 2)) - x + "px"; d.style.top = (low ? 24 : Math.max(8 - y, -64)) + "px";
 }
 
-// ---- photos: made smaller here, sent to the PC encrypted, and kept there
+// ---- photos: made smaller here, sent to the PC encrypted, and kept there. Opening the camera puts this page to sleep and the
+// link drops, so a photo is held on to until the PC says that it is there, and sent again after a break.
+let shots = [];
 async function photo(file) {
-  if (!file || !inside) return;
+  if (!file) return;
   try {
     const p = await createImageBitmap(file), k = Math.min(1, 1800 / Math.max(p.width, p.height)), c = document.createElement("canvas");
     c.width = Math.round(p.width * k); c.height = Math.round(p.height * k); c.getContext("2d").drawImage(p, 0, 0, c.width, c.height); p.close();
-    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.86)), bytes = new Uint8Array(await blob.arrayBuffer()), size = 120000;
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.86)), bytes = new Uint8Array(await blob.arrayBuffer());
     const i = new Image(); i.alt = "The photo you sent"; i.src = URL.createObjectURL(blob); i.onload = () => { $("log").scrollTop = $("log").scrollHeight; }; $("log").append(i);
-    for (let at = 0; at < bytes.length; at += size) link.send(80, join([at + size >= bytes.length ? 1 : 0], bytes.subarray(at, at + size)));
+    const state = document.createElement("p"); state.className = "step sent"; $("log").append(state);
+    shots.push({ id: crypto.randomUUID(), bytes, state, at: 0, tries: 0 }); sendShots();
     $("text").placeholder = "Ask about the photo"; setTimeout(() => { $("text").placeholder = "Ask, or say what to do"; }, 60000);
   } catch (e) { line("That photo could not be read here.", "step"); }
+}
+function sendShots(again = false) {   // again: the link was away, so what was on its way may not have arrived
+  for (const s of [...shots]) {
+    if (!inside) { s.state.textContent = "Waiting for your PC. It goes by itself when the PC is back."; continue; }
+    if (!again && s.at && Date.now() - s.at < 45000) continue;
+    if (s.tries++ > 7) { shots = shots.filter(x => x !== s); s.state.textContent = "This photo didn't reach your PC. Pick it again to try once more."; continue; }
+    s.at = Date.now(); s.state.textContent = "Sending to your PC";
+    if (pc.photo > 1) link.note({ t: "photo", id: s.id });
+    for (let at = 0, size = 120000; at < s.bytes.length; at += size) link.send(80, join([at + size >= s.bytes.length ? 1 : 0], s.bytes.subarray(at, at + size)));
+    if (!(pc.photo > 1)) { shots = shots.filter(x => x !== s); s.state.textContent = "Sent to your PC"; }   // an older Ace does not say when it is there
+  }
+}
+setInterval(() => { if (shots.length) sendShots(); }, 5000);
+function photoThere(n) {
+  const s = shots.find(x => x.id === n.id); if (!s) return;
+  if (!n.ok) { s.at = 0; s.tries += 4; return sendShots(); }
+  shots = shots.filter(x => x !== s); s.state.textContent = "On your PC"; s.bytes = null;
 }
 
 // ---- files from the PC: asked about first, then put together here and handed to the phone
@@ -423,6 +443,7 @@ function heard(n) {
  else if (n.t === "step") line(n.now ? n.text + "..." : n.text, n.now ? "step now" : "step");
   else if (n.t === "work") { working(n.on); if (!n.on && $("log").lastElementChild?.className === "step now") $("log").lastElementChild.remove(); } else if (n.t === "limit") $("screenNote").textContent = n.text, show("screenNote");
   else if (n.t === "clear") show("asking", false);
+  else if (n.t === "photo") photoThere(n);
   else if (n.t === "ask") { line(n.text); say(n.text); }
   else if (n.t === "confirm") { $("askText").textContent = n.pc ? `${n.text}\n\nThis one needs a click on the PC itself.` : n.text; $("yes").hidden = !!n.pc; show("asking"); if (prefs.folded) { prefs.folded = false; place(); } say(n.pc ? "This needs a click on the PC." : "Okay to go?"); }
   else if (n.t === "stopping") { $("stop").textContent = "Stopping"; $("stop").disabled = true; } else if (n.t === "stuck") { line(n.text, "step"); $("stop").textContent = "Stop the job"; $("stop").disabled = false; show("stuck"); $("log").scrollTop = $("log").scrollHeight; }

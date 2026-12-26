@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageTk
 
-APP_VERSION = "5.60"  # raise this with every published change
+APP_VERSION = "5.61"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -6167,10 +6167,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.60: say \"Ace\" and keep talking, no pause needed. It opens while you are still speaking and takes everything "
-             "after its name as the question. It starts answering out loud as soon as the first words are written, and spoken "
-             "answers are shorter, with the rest on your screen. It hears its name far more reliably, and no longer opens "
-             "when somebody says \"peace\".")
+WHATS_NEW = ("New in 5.61: a photo you send from your phone pops up in the chat on your PC, and a click opens it in full. If the phone "
+             "loses the PC while you take it, the photo waits and goes by itself. New since yesterday too: say \"Ace\" and keep "
+             "talking, no pause needed, and it starts answering out loud as soon as the first words are there.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -18923,8 +18922,9 @@ def phone_say(link, turn, number, text, out):
             link.out.put((b"V", bytes([0, number]) + rate.to_bytes(2, "big") + frames[at:at + 88_000]))
 
 
-def photo_kept(data):
-    """Worker thread: a photo came from the phone. It is saved on this PC, and the next question can be about it."""
+def photo_kept(data, name="", done=()):
+    """Worker thread: a photo came from the phone. It is saved on this PC, shown in the chat here, and the next question can
+    be about it. name: what the phone calls it, which is told whether it is here (done: the ones that already are)."""
     try:
         with Image.open(io.BytesIO(data)) as image:
             if image.format != "JPEG" or max(image.size) > 6000:
@@ -18932,14 +18932,49 @@ def photo_kept(data):
             image.load()
         folder = made_folder() / "From phone"
         folder.mkdir(parents=True, exist_ok=True)
-        name = time.strftime("Photo %Y-%m-%d %H.%M.%S")
-        path = folder / (name + ".jpg")
+        path = free_name(folder, time.strftime("Photo %Y-%m-%d %H.%M.%S"), ".jpg")
         path.write_bytes(data)
         PORTAL.update(photo=path, photo_at=time.time(), photo_used=False)
+        if name:
+            portal_tell(t="photo", id=name, ok=True)
+        events.put(("photo_here", str(path)))
         portal_tell(t="say", text="Got the photo. What about it?")
     except Exception:
         log_error("a photo from the phone")
-        portal_tell(t="say", text="That photo didn't come through. Try it again?")
+        if name:  # the page sends it once more by itself, and says so when that fails too
+            if name in done:
+                done.remove(name)
+            portal_tell(t="photo", id=name, ok=False)
+        else:
+            portal_tell(t="say", text="That photo didn't come through. Try it again?")
+
+
+def photo_draw(box, page, item):
+    """A photo in the conversation, as a small picture that opens in full with a click."""
+    path, tag = item["photo"], f"pick_photo_{id(item)}"
+    from PIL import ImageOps
+    kept = box.__dict__.setdefault("chat_photos", {})  # (tkinter shows a picture only while something holds on to it)
+    try:
+        if path not in kept:
+            with Image.open(path) as image:
+                small = ImageOps.exif_transpose(image).convert("RGB")
+            small.thumbnail((px(230), px(230)), Image.LANCZOS)
+            corners = Image.new("L", (small.width * 3, small.height * 3), 0)
+            ImageDraw.Draw(corners).rounded_rectangle((0, 0, corners.width - 1, corners.height - 1), px(12) * 3, fill=255)
+            small.putalpha(corners.resize(small.size, Image.LANCZOS))
+            while len(kept) > 20:
+                kept.pop(next(iter(kept)))
+            kept[path] = ImageTk.PhotoImage(small)
+        page.insert("end", "\u200b", ("you", tag))
+        page.image_create("end", image=kept[path], pady=px(4))
+        page.tag_add(tag, "end-2c", "end-1c")
+        page.tag_add("you", "end-2c", "end-1c")
+        page.insert("end", "\n", "you")
+        page.tag_bind(tag, "<Button-1>", lambda _: os.startfile(path))
+        page.tag_bind(tag, "<Enter>", lambda _: page.configure(cursor="hand2"))
+        page.tag_bind(tag, "<Leave>", lambda _: page.configure(cursor="xterm"))
+    except Exception:
+        page.insert("end", item["text"] + " (it was moved or deleted)\n", "step")
 
 
 PHOTO_ASK = ("You are Ace, talking with the user the way a friend would. The picture is a photo the user just took with their "
@@ -19301,7 +19336,7 @@ def phone_session(device):
             change_phones(lambda data: [phone.update(fails=0, last=time.time()) for phone in data["phones"] if phone["id"] == device["id"]])
             PORTAL.update(inside=True, looking=True, point=None, device=device["id"], aloud=False)
         link.first(t="in", rel={"e": link.me, "got": link.got}, pc=os.environ.get("COMPUTERNAME") or "your PC", screens=len(portal_screens()), working=auto_running,
-                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=True, clip=True, restart=True, wake=door_wanted())
+                  voice=speech_ready(), home=True, quick=True, push=push_key()[1], point=True, photo=2, clip=True, restart=True, wake=door_wanted())
         link.admit(rel)
         if not fresh:
             return
@@ -19401,6 +19436,9 @@ def phone_session(device):
             PORTAL["aloud"] = bool(what.get("aloud"))
         elif kind == "home":
             home_app()
+        elif kind == "photo":  # a photo is about to follow; if it broke off before, this is all of it again
+            photo.clear()
+            shot["id"] = str(what.get("id") or "")[:40]
         elif kind == "clip":
             threading.Thread(target=clip_from_phone, args=(what.get("text"),), daemon=True).start()
         elif kind == "clipget":
@@ -19487,7 +19525,7 @@ def phone_session(device):
             if not PORTAL["inside"]:
                 talk["parts"], talk["sound"] = [], b""
 
-    photo = bytearray()
+    photo, shot = bytearray(), {"id": "", "done": PORTAL.setdefault("photos_done", collections.deque(maxlen=30))}
 
     def photo_in(last, piece):
         """A photo from the phone, in pieces."""
@@ -19496,9 +19534,13 @@ def phone_session(device):
             return
         photo.extend(piece)
         if last:
-            data = bytes(photo)
+            data, name, shot["id"] = bytes(photo), shot["id"], ""
             photo.clear()
-            threading.Thread(target=photo_kept, args=(data,), daemon=True).start()
+            if name and name in shot["done"]:
+                return portal_tell(t="photo", id=name, ok=True)  # it came twice: the link broke off on the way
+            if name:
+                shot["done"].append(name)  # (now, not when it is saved: the second copy can be right behind)
+            threading.Thread(target=photo_kept, args=(data, name, shot["done"]), daemon=True).start()
 
     link = PORTAL["link"] = PhoneLink(bytes.fromhex(device["key"]), up, note, hear_phone, down, photo_in)
     threading.Thread(target=phone_pictures, args=(link, view), daemon=True).start()
@@ -21353,6 +21395,9 @@ class AnswerBox:
         for item in shown:
             if item["kind"] == "you":
                 say("end", "You\n", "who")
+                if item.get("photo"):
+                    photo_draw(self, page, item)
+                    continue
                 say("end", item["text"] + "\n", "you")
             elif item["kind"] == "reply":
                 say("end", (item.get("who") or "Co-work").capitalize() + "\n", "who")
@@ -24867,6 +24912,10 @@ class AnswerBox:
             self.chat_log += [{"kind": "you", "text": asked}] if act == "what" else []
             self.chat_say(answer)
             self.root.after(1500, lambda: auto_running or ghost_hide())
+        elif kind == "photo_here":  # shown where it was sent to: in the conversation, as something the user said
+            self.chat_log.append({"kind": "you", "text": "Photo from your phone", "photo": payload})
+            self.save_chat()
+            self.open_chat(wanted=True)
         elif kind == "photo_answer":
             words, path, answer = payload
             job = re.match(r"\W*JOB\b[\s:]*(.*)", answer, re.S)
