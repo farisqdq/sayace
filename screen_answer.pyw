@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageTk
 
-APP_VERSION = "5.59"  # raise this with every published change
+APP_VERSION = "5.60"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -2642,13 +2642,56 @@ def speak(text, rest=False):
 SPEAK_LOCK = threading.Lock()
 
 
+class SayAlong:
+    """The quick answer in a call at the PC, said while it is still being written: from its first comma or full stop on."""
+
+    def __init__(self, call):
+        self.call, self.turn, self.spoken, self.off = call, CALL["turns"], None, not (options["voice_reply"] and speech_ready())
+
+    def part(self, text):
+        global speaking
+        text = spoken_form(text)
+        if (self.off or not text or call_over(self.call) or CALL["turns"] != self.turn or not CALL["voice"] or quiet_now()
+                or self.spoken and self.spoken.stopped or not self.spoken and user_talking()):
+            self.off = True
+            if self.spoken and ECHO["left"] and CALL["turns"] == self.turn:
+                ECHO["left"].append(text)  # interrupted, and it may turn out to have been for nothing: see go_on
+            return
+        try:
+            with SPEAK_LOCK:
+                ECHO["said"].append((time.time(), bare_words(text)))
+                if self.spoken and self.spoken.add(text):
+                    return
+                ECHO.update(twice=False, left=[])
+                SPOKE["at"] = time.time()
+                if speaking and speaking.poll() is None:
+                    speaking.kill()
+                speaking = self.spoken = speak_here(text, more=True)
+        except Exception:
+            log_error("the reply, said as it is written")
+            self.off = True
+
+    def end(self, rest, answer):
+        """The answer is complete. Returns it, marked as said when its beginning was: then it is not read out again."""
+        if self.spoken:
+            if rest.strip():
+                self.part(rest)
+            self.spoken.open = False
+            return Unsaid(answer)
+        return answer
+
+
+def call_over(call):
+    return not CALL["on"] or CALL["id"] != call
+
+
 SAY_FILES = r"(?:docx?|xlsx?|pptx?|pdf|txt|csv|png|jpe?g|gif|zip|mp[34]|wav|html?|json|lnk|exe)"
 
 
-def spoken_form(text, limit=900):
+def spoken_form(text, limit=420):
     """The text as somebody would say it aloud: a web address becomes "the link", a folder path the file's name, part
-    numbers are left out, and a long list is cut after its third item. What was left out is on the screen, and it
-    says so."""
+    numbers are left out, a long list is cut after its third item, and a long answer after its first few sentences. What was
+    left out is on the screen, and it says so."""
     rows = [line.strip() for line in str(text).splitlines() if line.strip()]
     item = re.compile(r"(?:[-*\u2022]|\d{1,2}[.)])\s+(?=\S)")
     count, listed, lines, at = sum(1 for row in rows if item.match(row)), 0, [], 0
@@ -2928,6 +2971,9 @@ ear_box = {"proc": None, "address": "", "lock": threading.Lock(), "used": 0.0, "
 # and takes about four times as long, so by default it is only asked when the small one is unsure of what it heard.
 BIG_EAR = ("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
            "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30", 190098681, "ggml-small.en-q5_1.bin")
+# The copy that only ever takes the quick look for the name. Measured in 5.60: after one long recording the program goes on to
+# hear 103 of 120 names, because something of it stays behind in its memory; one that gets nothing but quick looks hears 120.
+name_box = {"proc": None, "address": "", "lock": threading.Lock(), "used": 0.0, "failed": 0.0}
 big_box = {"proc": None, "address": "", "lock": threading.Lock(), "used": 0.0, "failed": 0.0, "getting": False, "note": ""}
 
 
@@ -2990,8 +3036,9 @@ def close_with_ace(proc):
 
 
 def ear_ready(big=False):
-    """The address of the loaded speech program, started when it is not running. big: the one with the bigger model."""
-    box = big_box if big else ear_box
+    """The address of the loaded speech program, started when it is not running. big: the one with the bigger model, or
+    "name" for the copy that listens for the name."""
+    box = name_box if big == "name" else big_box if big else ear_box
     with box["lock"]:
         box["used"] = time.time()
         if box["proc"] and box["proc"].poll() is None:
@@ -3003,9 +3050,9 @@ def ear_ready(big=False):
             port = spare.getsockname()[1]
         secret = "/" + os.urandom(16).hex()  # so that nothing else on this PC, a web page say, can use it
         proc = subprocess.Popen([str(SPEECH_DIR / "whisper" / "whisper-server.exe"), "-m",
-                                 str(SPEECH_DIR / (BIG_EAR[3] if big else "ggml-base.en.bin")),
+                                 str(SPEECH_DIR / (BIG_EAR[3] if box is big_box else "ggml-base.en.bin")),
                                  "--host", "127.0.0.1", "--port", str(port), "-t",
-                                 str(max(2, min(4, (os.cpu_count() or 4) // 2)) if big else 2), "-nt", "--request-path", secret],
+                                 str(max(2, min(4, (os.cpu_count() or 4) // 2)) if box is big_box else 2), "-nt", "--request-path", secret],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=GENTLE)
         close_with_ace(proc)
@@ -3025,7 +3072,7 @@ def ear_ready(big=False):
 def ear_warm():
     """Worker thread: load the speech program now, so the first "hey Ace" does not wait for it."""
     try:
-        ear_ready()
+        ear_ready("name" if options["wake"] and options["wake_ears"] != "windows" else False)
     except Exception:
         log_error("the speech program")
     if options["my_voice"]:
@@ -3033,12 +3080,22 @@ def ear_warm():
     get_big_ear()
 
 
+def ear_wake():
+    """Worker thread: the name was just heard, so what they go on to say has to be written out in a moment."""
+    try:
+        ear_ready()
+    except Exception:
+        log_error("the speech program")
+
+
 def ear_rest():
-    """Let the speech program go when it is not listening for the name and has not been used for ten minutes."""
-    with ear_box["lock"]:
-        if ear_box["proc"] and not options["wake"] and time.time() - ear_box["used"] > 600:
-            ear_box["proc"].kill()
-            ear_box["proc"] = None
+    """Let the speech program go when it has not been used for ten minutes. While it listens for the name, only the copy for
+    that is kept, so it holds no more memory than before."""
+    for box, keep in (ear_box, CALL["on"]), (name_box, options["wake"]):
+        with box["lock"]:
+            if box["proc"] and not keep and time.time() - box["used"] > 600:
+                box["proc"].kill()
+                box["proc"] = None
     with big_box["lock"]:  # (the bigger model is never left running: only for a call and a little after)
         if big_box["proc"] and not CALL["on"] and time.time() - big_box["used"] > 90:
             big_box["proc"].kill()
@@ -3063,16 +3120,17 @@ def ear_ask(sound, big=False, wait=60, **settings):
     mark = "ace" + os.urandom(12).hex()
     # temperature_inc 0: its own cure for a loop is to try up to six times over, which held up all talking for 20
     # seconds and more. It gets one try, and a loop is asked about again below, without the hint that led it there.
+    quick = not big and settings.get("audio_ctx") == NAME_LOOK
     settings = {"response_format": "text", "temperature": "0.0", "temperature_inc": "0.0", **settings}
     body = b"".join(f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
                     for name, value in settings.items())
     body += (f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
              "Content-Type: audio/wav\r\n\r\n").encode() + sound + f"\r\n--{mark}--\r\n".encode()
-    request = urllib.request.Request(ear_ready(big), body, {"Content-Type": f"multipart/form-data; boundary={mark}"})
+    request = urllib.request.Request(ear_ready("name" if quick else big), body, {"Content-Type": f"multipart/form-data; boundary={mark}"})
     # (no proxy: this never leaves the PC)
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=wait) as reply:
         words = " ".join(reply.read().decode("utf-8", "replace").split())
-    if said_once(words) == words:
+    if quick or said_once(words) == words:  # (a garbled quick look gets no second try: name_near leaves that to the full one)
         return words
     report("voice", "speech model", "The speech model got stuck repeating a word")  # (never the words)
     if settings.pop("prompt", None):
@@ -3180,11 +3238,9 @@ def ear_words(sound, **settings):
     return fix_words(better)
 
 
-def name_near(path):
-    """Outside a call only the name matters, and it comes first. So only the first three seconds are looked
-    at, with a small window: a fraction of the work of writing everything out, which happens only after this
-    says yes. Returns what it made out when the name is in it, else "". A quick look that comes out garbled counts as yes
-    too, and the full one decides."""
+def quick_words(path, hint):
+    """What the first three seconds of a recording say, looked at with a small window: a fraction of the work of writing
+    everything out. hint: what is likely to be said."""
     with wave.open(str(path), "rb") as sound:
         first = sound.readframes(3 * sound.getframerate())
         shape = sound.getparams()
@@ -3194,11 +3250,19 @@ def name_near(path):
         short.setsampwidth(shape.sampwidth)
         short.setframerate(shape.framerate)
         short.writeframes(first)
-    said = ear_ask(packed.getvalue(), audio_ctx=NAME_LOOK, prompt=NAME_HINT)
-    if WAKE_NEAR.fullmatch(said) and len(first) < 90000:
-        again = ear_ask(packed.getvalue(), audio_ctx=NAME_LOOK, prompt=NAME_HINT_2)
-        twice = WAKE_TWICE.fullmatch(said) and time.time() - wake.get("near", 0.0) < 5
-        wake["near"] = time.time() if WAKE_TWICE.fullmatch(said) and not twice else 0.0
+    return ear_ask(packed.getvalue(), audio_ctx=NAME_LOOK, prompt=hint)
+
+
+def name_near(path, retry=False):
+    """Outside a call only the name matters, and it comes first. So only the start is looked at, and the rest is written out
+    only after this says yes. Returns what it made out when the name is in it, else "". A quick look that comes out garbled
+    counts as yes too, and the full one decides. retry: this is a part of a recording that was looked at already."""
+    said = quick_words(path, NAME_HINT)
+    if WAKE_NEAR.fullmatch(said) and wav_seconds(path) < 2.9:
+        again = quick_words(path, NAME_HINT_2)
+        twice = not retry and WAKE_TWICE.fullmatch(said) and time.time() - wake.get("near", 0.0) < 5
+        if not retry:
+            wake["near"] = time.time() if WAKE_TWICE.fullmatch(said) and not twice else 0.0
         if only_name(again) or twice:
             return "Ace."
     words = re.findall(r"[a-z']+", said.lower())
@@ -3234,6 +3298,18 @@ class Spoken:
         self.stopped = False
         self.thread = None
         self.left, self.until = [], time.time() + 180  # the sentences not said yet
+        self.owed, self.open, self.proc = 0, False, None  # sentences still to be made; is more of the reply coming?
+
+    def add(self, text):
+        """More of a reply that is still being written. It is made into sound while what came before is said."""
+        parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+        with voice_box["lock"]:
+            if self.stopped or voice_box["proc"] is not self.proc or not self.thread.is_alive():
+                return False
+            self.proc.stdin.write(("\n".join(parts) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+            self.left, self.owed, self.until = self.left + parts, self.owed + len(parts), self.until + 3 + 0.2 * len(text)
+        return True
 
     def poll(self):
         if time.time() > self.until and not self.stopped:
@@ -3278,10 +3354,11 @@ def voice_ready(fresh=False):
     return proc
 
 
-def speak_here(text):
+def speak_here(text, more=False):
     """Say text in the natural voice (Piper, on this PC). Returns a Spoken, or raises when it cannot.
 
-    The first sentence is made and played straight away; the rest is made while it plays."""
+    The first sentence is made and played straight away; the rest is made while it plays. more: this is the beginning of a
+    reply that is still being written; see Spoken.add."""
     plain = " ".join(re.sub(r"[*_#`>|]", " ", text).split())[:900]
     parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", plain) if part.strip()] or [plain]
     if len(parts) > 1 and len(parts[0]) < 12:  # a one-word opener goes with what follows it
@@ -3309,9 +3386,10 @@ def speak_here(text):
             raise
     spoken = Spoken()
     spoken.left, spoken.until = list(parts), time.time() + 20 + 0.2 * len(plain)
+    spoken.owed, spoken.open, spoken.proc = len(parts) - 1, more, proc
 
     def play():
-        path, left = first, len(parts) - 1
+        path = first
         try:
             while True:
                 if not spoken.stopped:
@@ -3323,13 +3401,18 @@ def speak_here(text):
                     pass
                 if not spoken.stopped:
                     spoken.left = spoken.left[1:]
-                if not left or spoken.stopped:
+                waited = time.time() + 12
+                while spoken.open and not spoken.owed and not spoken.stopped and time.time() < waited:
+                    time.sleep(0.02)
+                if not spoken.owed or spoken.stopped:
                     break
-                path, left = made(), left - 1
+                path = made()
+                spoken.owed -= 1
         except Exception:
             log_error("the natural voice, mid-sentence")
-            left = 1
-        if left:  # stopped early: its remaining lines must not come out before the next reply's
+            spoken.owed += 1
+        spoken.open = False
+        if spoken.owed:  # stopped early: its remaining lines must not come out before the next reply's
             with voice_box["lock"]:
                 if voice_box["proc"] is proc:
                     try:
@@ -3752,7 +3835,7 @@ class Microphone:
     PIECE, PIECES = 1600, 60  # bytes in a piece, and how many are handed to Windows: it may lag three seconds behind
 
     def __init__(self):
-        self.sound, self.levels, self.at, self.fresh = bytearray(), [], 0, time.time()
+        self.sound, self.at, self.fresh, self.opened = bytearray(), 0, time.time(), time.time()
         self.winmm, self.handle = ctypes.windll.winmm, ctypes.c_void_p()
         self.winmm.waveInOpen.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                                           wintypes.DWORD]
@@ -3778,6 +3861,7 @@ class Microphone:
             if self.winmm.waveInStart(self.handle):
                 raise RuntimeError("The microphone would not start recording. In Windows Settings, Privacy, "
                                    "Microphone, let desktop apps use it.")
+            self.fresh = time.time()
         except Exception:
             self.close()
             raise
@@ -3793,12 +3877,12 @@ class Microphone:
             piece = ctypes.string_at(room, block.got)
             self.sound += piece
             level = max(map(abs, memoryview(piece[:len(piece) // 2 * 2]).cast("h")), default=0)
-            self.levels.append(level)
             top, self.fresh = max(top or 0, level), time.time()
             block.flags, block.got = block.flags & ~1, 0
             self.winmm.waveInAddBuffer(self.handle, ctypes.byref(block), ctypes.sizeof(WaveBlock))
             self.at = (self.at + 1) % self.PIECES
-        if top is None and time.time() - self.fresh > 3:  # pulled out, or taken away by another program
+        # Pulled out, or taken away by another program. (A wireless headset takes a while to send the first of it.)
+        if top is None and time.time() - self.fresh > (3 if self.sound else 12):
             raise RuntimeError("The microphone stopped. " + MIC_HELP)
         return len(self.sound) / 32000, top
 
@@ -3810,6 +3894,15 @@ class Microphone:
 
     def save(self, path):
         wav_store(path, bytes(self.sound))
+
+    def since(self, start):
+        """The sound from this moment (in seconds) on, so far."""
+        return bytes(self.sound[max(0, int(start * 16000)) * 2:])
+
+    def go_on(self, start):
+        """Begin the next recording without closing the microphone, so that not a word in between is lost. What came after
+        this moment (in seconds) of the last one is the beginning of it."""
+        self.sound = bytearray(self.since(start))
 
     def close(self):
         """Give the microphone back. Windows has to be done with the memory before Python lets go of it."""
@@ -3916,17 +4009,58 @@ def sound_span(path):
     return (held[0] * 0.05, held[-1] * 0.05 + 0.05) if len(held) >= 3 else None
 
 
+class EarlyLook:
+    """Outside a call: is it the name they began with? That is looked at while they are still talking, so that the call opens
+    and Ace is with them at once, and all they go on to say is the request. (Measured in 5.60 with 333 beginnings of sentences read by real people, cut off
+    after 0.9, 1.3 and 1.8 seconds: none was taken for the name. Should it happen, ear_mind closes the call again.)"""
+    vain = collections.deque(maxlen=8)  # when a look last found nothing: with a TV on it is left to the end of each sentence
+
+    def __init__(self, send):
+        self.send, self.at, self.tries = send, 0.9, 0
+
+    def offer(self, mic, began, last, now):
+        """Called for each moment of a recording: hands over the sound so far when it is time for a look."""
+        if self.at is None or not hasattr(mic, "since") or not (
+                now - began >= self.at or now - last > 0.25 and now - began > 0.45 and not self.tries) or not self.worth_it():
+            return  # (asked each time: a recording that began while the last call was closing counts too)
+        self.at, self.sound = None, mic.since(began - 0.3)
+        self.send(self)
+
+    def judge(self):
+        """In ear_mind: returns True when it is the name."""
+        path = DATA_DIR / "sa_early.wav"
+        wav_store(path, self.sound)
+        self.tries += 1
+        said = quick_words(path, NAME_HINT)
+        if wake_heard(said) is not None and said_once(said) == said:
+            return True
+        if self.tries == 1:
+            self.at = 1.8
+        else:
+            self.vain.append(time.time())
+        return False
+
+    @classmethod
+    def worth_it(cls):
+        return options["calls"] and not CALL["on"] and speech_ready() and not (
+            len(cls.vain) == cls.vain.maxlen and time.time() - cls.vain[0] < 120)
+
+
+HISS = 60  # of 32767: a microphone that takes the noise away sends nothing at all in between, and then a hiss is not speech
+
+
 def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", stopped=None, lenient=False,
-                 pause=None, ear=None):
+                 pause=None, ear=None, look=None):
     """Record from the default microphone until the speaker stops (or the Talk hotkey is pressed again,
     or limit seconds pass). Returns the path of a WAV file. pause is how much quiet ends it (the user's
     setting when not given). ear, for the voice call, is what is known from the recordings before this one
-    (the room's noise) and is told when sound is heard; None is returned when there was none."""
+    (the room's noise) and is told when sound is heard; None is returned when there was none. look: see EarlyLook."""
     follow_on = name == "sa_mic" and need_speech and not lenient or name == "sa_job"
     stopped = stopped or voice_stop.is_set  # (the wake listener brings its own way to be stopped)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     path = DATA_DIR / ("voice.wav" if name == "sa_mic" else name + ".wav")
-    mic = open_microphone(name)
+    mic = ear.pop("mic", None) if ear else None  # still open from the recording before this one
+    mic, stay = mic or open_microphone(name), False
     try:
         floor, peak, last_loud, heard = None, 0, None, False
         quiet, shown, first_loud, waited, over, talked = [], 0.0, None, 0.0, 0, -9.0
@@ -3980,7 +4114,7 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
             # Once they are speaking a softer sound still counts: sentences trail off, and the quiet end of
             # one must not be taken for silence.
             loud = (level > 1.7 * (floor + 1) and level > 0.04 * peak) if heard else (
-                level > 2.5 * (floor + 1) and level > 0.1 * peak)
+                level > max(2.5 * (floor + 1), HISS) and level > 0.1 * peak)
             if heard and (ear or follow_on) and level < 0.13 * peak:
                 loud = False  # somebody talking softly in the background does not keep it waiting
             if level > (0.72 if follow_on else 0.48) * peak:
@@ -4001,6 +4135,8 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
                 heard, last_loud, run = True, now, run + 1
                 hits = max(hits, run)
                 first_loud = now if first_loud is None else first_loud
+            if look and heard and hits > 1:
+                look.offer(mic, first_loud, last_loud, now)
             if voice_hold.is_set():
                 continue  # the key is held: a pause is not the end, letting go is
             # In a call this is one stretch of what they are saying, and the next one is joined to it. After a
@@ -4031,6 +4167,7 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
                     ear["loud_at"] = time.time() - max(0.0, wav_seconds(path) - last_loud)
         if ear and not heard and not lenient:
             return None
+        stay = ear is EAR and heard and hasattr(mic, "go_on") and (CALL["on"] or time.time() - mic.opened < 300)
         if need_speech and not heard and not stopped():
             if not lenient:
                 return None  # nobody spoke: nothing to make out
@@ -4039,8 +4176,12 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
             mic.save(path)
             return None if wav_peak(path) < 200 else path
         mic.save(path)
+        if stay:
+            mic.go_on(last_loud + 0.1)
+            ear["mic"] = mic
     finally:
-        mic.close()
+        if not ear or ear.get("mic") is not mic:
+            mic.close()
     if ear:
         ear["peak"] = peak
     if ear and heard:
@@ -4126,13 +4267,23 @@ WAKE_NEAR = re.compile(r"\W*(?:(?:hey|hi|yo|you|he|a)\W+)?(?:ice|eights?|eighth|
                        r"hayes|heys?|hays|is|as|its|it's|he's|hes|here|here's|heres|s|a|yes|yikes|ways|waste|waist|yoast|always)\W*", re.I)
 
 
+# "You ace every test", "yeah, ace of spades": with one of these in front, what comes after it has to be a request.
+WAKE_LOOSE = re.compile(r"\W*(?:(?:he|here|a|you|your|yeah|no|oh)\W|(?:\w+\W+)?haze\b)", re.I)
+ASKS = re.compile(r"\W*(?:what|what's|whats|who|who's|whos|where|where's|when|when's|why|how|how's|can|could|would|will|tell|show|open|close|"
+                  r"play|pause|stop|turn|set|start|read|write|find|search|look|check|remind|send|text|message|email|call|go|make|help|"
+                  r"take|put|add|click|type|mute|unmute|update|restart|please|say|give|pull|move|launch|run|watch|skip|next|wait)\b", re.I)
+
+
 def wake_heard(text):
     """What a heard sentence means to the wake listener: None (the name was not said), "" (only the name)
     or the request that followed the name in the same breath ("Ace, open Spotify")."""
-    found = WAKE_SAID.match(" ".join((text or "").split()))
+    text = " ".join((text or "").split())
+    found = WAKE_SAID.match(text)
     if not found:
         return None
     rest = found.group(1).strip(" .,!?")
+    if rest and WAKE_LOOSE.match(text) and not ASKS.match(rest):
+        return None
     return rest if len(rest.split()) >= 2 else ""
 
 
@@ -4147,6 +4298,47 @@ def after_name(said):
     ("Hey eights, open Spotify"): everything after it, or "" when that is hardly anything."""
     rest = re.sub(r"^\W*(?:(?:hey|hi|okay|ok|yo|a)\W+)?[\w'\u2019]+\W*", "", " ".join((said or "").split()), flags=re.I).strip(" .,!?")
     return rest if len(rest.split()) >= 2 else ""
+
+
+# The name, misspelled, at the start of a longer sentence.
+WAKE_SLIP = re.compile(r"\W*(?:(?:hey|hi|yo)\W+\w|(?:ice|eights?|eighth|8|8th|peace|piece|pays|pace|haste|hayes|hays|eastern?|yoast)\b)", re.I)
+
+
+def request_in(said, quick, path):
+    """The quick look had the name (quick), and writing all of it out did not (said). Then either the name was misspelled
+    this time, or the quick look, which is told what to expect, heard it in something else. Returns the request ("" for the
+    name alone), or None when nobody said the name."""
+    if quick != "Ace." and wake_heard(quick) is None:
+        return None
+    if not WAKE_SLIP.match(said) and wake_heard(quick_words(path, NAME_HINT_2)) is None:
+        return None  # a second look does not find it either
+    return (wake_heard(quick) or after_name(said)) if wav_seconds(path) < 2.9 else after_name(said)
+
+
+def woke_it(path, ended):
+    """Is this the recording in which Windows' recogniser heard the name just now, and opened the call? The other listener
+    was still taking down the same words then. Returns how long before that it began, in seconds, or None. 0: the early look
+    opened the call, so it should begin with the name. ended: when the speech in it ended. (A recording has a second and a
+    half of quiet around the speech.)"""
+    opened, began = wake.get("opened", 0.0), ended - max(0.0, wav_seconds(path) - 1.5)
+    wake["opened"] = 0.0
+    if not opened or not CALL["on"] or began > opened + 0.3:
+        return None
+    return 0.0 if wake.pop("sure", False) else max(0.01, opened - began)
+
+
+def still_named(path):
+    """The early look had the name, and writing the whole sentence out does not. Does a second look find it?"""
+    try:
+        return wake_heard(quick_words(path, NAME_HINT_2)) is not None
+    except Exception:
+        return True
+
+
+def with_end(request, said):
+    """The request, with the full stop or question mark the sentence had: a finished sentence is answered sooner."""
+    end = said.strip()[-1:]
+    return request + end if request and end in ".!?" else request
 
 
 # ----- the voice call. Saying the name (or pressing the Talk hotkey) opens it, and it stays open: the user
@@ -4219,6 +4411,8 @@ def wake_loop(stop, call_only=False):
     threading.Thread(target=ear_mind, args=(pieces, over), daemon=True).start()
     try:
         while not over():
+            if EAR.get("mic") and (hush() or time.time() - EAR["mic"].fresh > 2):
+                EAR.pop("mic").close()
             first, EAR["first"] = EAR["first"], None
             if first:  # what was said into the Talk key's own recording, which opened the call
                 EAR["owed"] = True
@@ -4229,7 +4423,7 @@ def wake_loop(stop, call_only=False):
             number += 1
             try:
                 path = record_voice(limit=40, patience=30, need_speech=True, name=f"sa_ear{number % 6}", stopped=hush,
-                                    pause=0.7, ear=EAR)
+                                    pause=0.7, ear=EAR, look=EarlyLook(lambda look: pieces.put((look, CALL["id"], 0, False, 0))))
                 failures, wake["problem"] = 0, ""
                 if path:
                     EAR["owed"] = EAR["owed"] or EAR["peak"] >= 0.3 * (EAR["voice"] or 0)
@@ -4244,6 +4438,8 @@ def wake_loop(stop, call_only=False):
                 time.sleep(0.3 if CALL["on"] else 5)
     finally:
         if EAR["running"] is stop:
+            if EAR.get("mic"):
+                EAR.pop("mic").close()
             EAR["running"] = False
 
 
@@ -4281,6 +4477,16 @@ def ear_mind(pieces, over):
         except queue.Empty:
             path = None
             EAR["owed"] = False
+        if isinstance(path, EarlyLook):
+            try:
+                if not CALL["on"] and call == CALL["id"] and path.judge() and not CALL["on"] and not quiet_now():
+                    name_open(sure=True)
+                    threading.Thread(target=ear_wake, daemon=True).start()
+                    CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time())
+                    events.put(("call_start", None))
+            except Exception:
+                log_error("the early look for the name")
+            continue
         if path:
             try:
                 private = not CALL["on"] or CALL["muted"]  # then the sound itself must not leave the PC
@@ -4296,10 +4502,11 @@ def ear_mind(pieces, over):
                         if front < 9600 or end - front < 9600:
                             continue
                         wav_store(path, data[front:end])
-                        quick = name_near(path)
+                        quick = name_near(path, retry=True)
                         if not quick:
                             continue
-                opener = not CALL["on"] or path.name == "voice.wav" or EAR["keyed"]  # (said into the Talk key)
+                woke = woke_it(path, loud)
+                opener = not CALL["on"] or path.name == "voice.wav" or EAR["keyed"] or woke is not None  # (keyed: said into the Talk key)
                 # Whoever says the name is listened to. (Up to 5.58 it had to sound like the voice remembered, which a cold,
                 # another microphone or a voice learned wrong was enough to fail, and then nothing happened at all.)
                 if not opener and not wav_mine(path, soft=softer(peak)) and not turned_away(peak):
@@ -4343,9 +4550,12 @@ def ear_mind(pieces, over):
                 wake["heard"] = said[:60]
                 request = wake_heard(said)
                 if request is None:
-                    if wake_heard(quick) is None:
+                    try:
+                        request = request_in(said, quick, path)
+                    except Exception:
+                        log_error("hearing the name")
+                    if request is None:
                         continue
-                    request = after_name(said)  # the quick look had the name, and writing all of it out misspelled it
                 if not options["calls"]:
                     events.put(("heard", request) if request else ("wake", None))
                     continue
@@ -4354,13 +4564,26 @@ def ear_mind(pieces, over):
                 EAR["voice"] = max(peak, wav_peak(path) // 2)
                 CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time())
                 events.put(("call_start", None))
-                parts, last = [request] if request else [], loud
+                parts, last = [with_end(request, said)] if request else [], loud
                 # until now it was not known how loud the user is, so a TV may have counted as them going on
                 EAR["loud_at"] = max([loud, *(at for at, level in list(EAR["louds"]) if level >= 0.3 * peak)])
-            elif not parts and only_name(said):
+            elif not parts and (only_name(said) or woke is not None and WAKE_NEAR.fullmatch(said)):
                 CALL["active"] = time.time()  # the name again, or the one that just opened the call: nothing to answer
-                if VOICE["now"] is None:
+                if VOICE["now"] is None or woke is not None:
                     voice_open(wav_sound(path))
+                    EAR["voice"] = max(peak, wav_peak(path) // 2)
+            elif not parts and woke is not None and wake_heard(said) is None and not WAKE_SLIP.match(said) and (
+                    woke > 1.5 if woke else not still_named(path)):
+                # A TV was talking all along, and the name was said, or seemed to be, in the middle of that. Or the beginning
+                # of the sentence only looked like the name (woke is 0 then), and nobody called.
+                if not woke:
+                    events.put(("call_undo", CALL["id"]))
+            elif woke is not None and not parts and not CALL["muted"]:
+                # The name and the request in one breath, and the call was opened at the name.
+                voice_open(wav_sound(path))
+                EAR["voice"] = max(peak, wav_peak(path) // 2)
+                request = wake_heard(said) or (after_name(said) if WAKE_SLIP.match(said) else "")
+                parts, last, CALL["active"] = [with_end(request, said) if request else said], loud, time.time()
             elif CALL["muted"] or (not parts and call_control(said)):
                 parts = []
                 events.put(("call_said", (CALL["id"], said)))  # a button by voice: no need to wait for more
@@ -4421,17 +4644,21 @@ def call_answer_now(words, context, call):
     ask = (role_words() + f"Date:{today_line()}\n{facts_text()}" + (f"The conversation so far:\n{context}\n" if context else "")
            + f"The user says: {words}")
     answer, said, turn = "", {"text": "", "at": 0}, PHONE_VOICE["turn"]
+    along = SayAlong(call) if call not in ("phone", "chat") else None
 
     def piece(text):
         said["text"] += text
         fresh = said["text"][said["at"]:]
-        if call != "phone" or re.match(r"\W*J?O?B?$|\W*JOB\b", said["text"]):
+        if call == "chat" or re.match(r"\W*J?O?B?$|\W*JOB\b", said["text"]):
             return
         end = re.match(r".*[.!?](?=\s)", fresh, re.S) or (  # the first words may go at a comma, to start sooner
             not said["at"] and re.match(r".{24,}?[,;:](?=\s)", fresh, re.S))
         if end:
             said["at"] += end.end()
-            phone_speak(end.group(), "part", turn)
+            if along:
+                along.part(end.group())
+            else:
+                phone_speak(end.group(), "part", turn)
     if provider != "gemini" and claude_warm_ok() and not options["local_model"]:
         try:
             message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": ask}]}}
@@ -4451,6 +4678,8 @@ def call_answer_now(words, context, call):
         answer = limit_line()
     if call == "phone":
         phone_speak(said["text"][said["at"]:] if said["at"] else answer, "end", turn)
+    elif along:
+        answer = along.end(said["text"][said["at"]:], answer)
     events.put(("call_answer", (call, words, answer)))
 
 
@@ -4579,7 +4808,15 @@ def name_said():
     """The recogniser built into Windows heard the name. It is quick with "Ace", "hey Ace" and "yo Ace" said on their own,
     and it has its own way of telling speech from quiet, so it also hears it when the other listener does not."""
     if not (CALL["on"] or mic_busy.is_set() or JOB_EARS["on"] or quiet_now() or ace_talking()):
+        name_open()
         events.put(("wake", None))
+
+
+def name_open(sure=False):
+    """The name was heard, while the recording it is in is still going on. sure: that recording begins with it."""
+    wake.update(opened=time.time(), sure=sure)
+    VOICE.update(now=None, last=[], weak=False)  # whoever said it is who is listened to, not the one from the last call
+    EAR["voice"] = None
 
 
 def set_wake(on):
@@ -4683,7 +4920,7 @@ def wake_watch(every=20.0):
     """Worker thread: keep the wake word alive. A listener that has stopped or could not start is started
     again, and after two failures in a row both ways of hearing the name are used (Windows' recogniser and
     Whisper on this PC), so "hey Ace" does not stay dead until the user finds the switch."""
-    failures = 0
+    failures, tried = 0, time.time()
     while True:
         time.sleep(every)
         try:
@@ -4697,6 +4934,13 @@ def wake_watch(every=20.0):
                 continue
             if not wake_trouble():
                 failures = 0
+                # One of the two may be missing all the same: Whisper's files have come in only now, or Windows' recogniser
+                # stopped, as it does when its microphone is pulled out. (It cannot run at all on some PCs, so not often.)
+                late = options["wake_ears"] != "windows" and speech_ready() and not wake.get("stop")
+                gone = options["wake_ears"] == "both" and wake["proc"] is not None and wake["proc"].poll() is not None
+                if options["wake"] and not options["safe"] and not CALL["on"] and (late or gone and time.time() - tried > 900):
+                    tried = time.time()
+                    set_wake(True)
                 continue
             failures += 1
             if failures >= 2:
@@ -5923,10 +6167,10 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.59: say \"Ace\", \"hey Ace\" or \"yo Ace\" and it opens. On some PCs Windows reported the wrong loudness for "
-             "the microphone, so Ace threw away everything you said. It listens to the sound itself now. The way it heard its "
-             "name before is back as well, next to the new one. Say \"check yourself\" and it tells you which microphone it "
-             "uses and whether it hears anything.")
+WHATS_NEW = ("New in 5.60: say \"Ace\" and keep talking, no pause needed. It opens while you are still speaking and takes everything "
+             "after its name as the question. It starts answering out loud as soon as the first words are written, and spoken "
+             "answers are shorter, with the rest on your screen. It hears its name far more reliably, and no longer opens "
+             "when somebody says \"peace\".")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -24018,7 +24262,7 @@ class AnswerBox:
         row("Wake word", on(options["wake"]),
             change(lambda: (options.__setitem__("wake", not options["wake"]), set_wake(options["wake"]))),
             shade(options["wake"]),
-            hint="Say \"Ace\", \"hey Ace\" or \"yo Ace\", wait for the beep, then speak. The microphone stays on for this; "
+            hint="Say \"Ace\", \"hey Ace\" or \"yo Ace\" and keep talking, no need to wait. The microphone stays on for this; "
                  "the listening for the name happens on this PC only." + wake_hint())
         def flip_wake_ears():
             order = ["both", "whisper", "windows"]
@@ -24641,6 +24885,10 @@ class AnswerBox:
                 self.stop_task()
         elif kind == "call_start":
             self.start_call(tapped=bool(payload))
+        elif kind == "call_undo":  # nobody had called after all
+            if payload == CALL["id"] and CALL["on"] and not CALL["parts"] and not self.call_thinking:
+                self.end_call()
+                self.voice_hud()
         elif kind == "call_said":
             self.call_said(*payload)
         elif kind == "call_answer":

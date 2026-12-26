@@ -7,6 +7,6 @@ pactl info >/dev/null 2>&1 || {
   pulseaudio -n --daemonize=yes --exit-idle-time=-1 -L "module-native-protocol-unix" -L "module-null-sink sink_name=room" \
     -L "module-null-sink sink_name=speakers" -L "module-remap-source master=room.monitor source_name=mic"; sleep 1
   pactl set-default-sink speakers; pactl set-default-source mic; }
-( cd $XDG_RUNTIME_DIR/say; end=$((SECONDS+190)); while [ $SECONDS -lt $end ]; do for f in *.wav; do [ -f "$f" ] && { mv "$f" "$f.now"; paplay --device=room --file-format=wav "$f.now"; }; done; sleep 0.05; done ) & player=$!
-bash one.sh "$1" "$2" ear2.py 0 real_name 95; E_KEY=1 bash one.sh "$1" $(($2+1)) ear2.py 0 real_key 75
-kill $player; grep -h "^PASS\|^FAIL\|END" r51_real_name.out r51_real_key.out
+( cd $XDG_RUNTIME_DIR/say; end=$((SECONDS+400)); while [ $SECONDS -lt $end ]; do for f in *.wav; do [ -f "$f" ] && { mv "$f" "$f.now"; paplay --device=room --file-format=wav "$f.now"; }; done; sleep 0.05; done ) & player=$!
+bash one.sh "$1" "$2" ear2.py 0 real_name 95; E_KEY=1 bash one.sh "$1" $(($2+1)) ear2.py 0 real_key 75; E_FLOW=1 bash one.sh "$1" $(($2+2)) ear2.py 0 real_flow 200
+kill $player; grep -h "^PASS\|^FAIL\|END" r51_real_name.out r51_real_key.out r51_real_flow.out

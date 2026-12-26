@@ -87,7 +87,39 @@ def drive_key():
     except Exception:
         import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
     print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
-drive = drive_key if os.environ.get("E_KEY") else drive_name
+def drive_flow():
+    """No pause after the name (E_FLOW=1): the call opens while they are still talking, all of it is the question, and nothing is
+    lost where one recording ends and the next begins."""
+    try:
+        time.sleep(2); box = ns["box_ref"][0]; root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
+        got = []; box.heard = lambda w, failed=False: got.append((w, time.time()))
+        def wait(f, sec):
+            e = time.time() + sec
+            while time.time() < e and not f(): time.sleep(0.03)
+            return bool(f())
+        def over():
+            time.sleep(.8)
+            if CALL["on"]: root.after(0, box.end_call); time.sleep(1.2)
+            CALL["on"] = False; got[:] = []; time.sleep(.8)
+        quiet = lambda sec: array.array("h", [0] * int(sec * 16000))
+        ns["set_wake"](True); time.sleep(4.0)
+        long = "what is the tallest mountain in Africa and how long does it take to climb it?"
+        for name in ("Hey Ace, ", "Yo Ace, ", "Ace, "):
+            clip = say(name + long); t = time.time(); end = mic.play(clip); opened = wait(lambda: CALL["on"], 8); at = time.time()
+            check(name + "the call opens while they are still talking", opened and at < end - .5, "%.1f s before the end" % (end - at)); print("      %.1f s after they began, %.1f s before they ended" % (at - t, end - at), flush=True)
+            wait(lambda: got, 9); w = " ".join(g[0] for g in got).lower(); check("   and all of it is the question, without the name", "tallest mountain in africa" in w and "climb" in w and "ace" not in w.split()[0:2], got)
+            print("      answered %.1f s after the last word: %r" % (got[0][1] - end if got else 99, [g[0] for g in got]), flush=True); over()
+        for gap in (.15, .4, .7, .8, .95, 1.1, 1.4):  # wherever the recording is cut, the first words after it are there
+            end = mic.play(say("Hey Ace.") + quiet(gap) + say("Seven green bottles are standing on the wall.")); wait(lambda: got, 11); w = " ".join(g[0] for g in got).lower()
+            check("%.2f s between the name and the rest: nothing is lost" % gap, re.search(r"(seven|7) green", w), got); over()
+        end = mic.play(say("The last two days of the trip were the best ones of the whole year.")); check("somebody else talking opens nothing", not wait(lambda: CALL["on"], 7), got); over()
+        real = ns["quick_words"]; asked = []
+        ns["quick_words"] = lambda path, hint: "Hey Ace." if not asked.append(1) and len(asked) == 1 else real(path, hint)
+        mic.play(say("He asked me about the weather yesterday.")); a = wait(lambda: CALL["on"], 5); check("opened by mistake: it closes again and answers nothing", a and wait(lambda: not CALL["on"], 6) and not got, (a, got)); ns["quick_words"] = real
+    except Exception:
+        import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
+    print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
+drive = drive_key if os.environ.get("E_KEY") else drive_flow if os.environ.get("E_FLOW") else drive_name
 Box = ns["AnswerBox"]; ns["box_ref"] = []
 orig = Box.__init__
 def init(self, *a, **k): orig(self, *a, **k); ns["box_ref"].append(self)
