@@ -3,6 +3,7 @@ import os, time, threading, json, re
 ns = {"__name__": "sa"}; exec(compile(open(os.environ.get("APP", r"Z:\home\user\sayace\screen_answer.pyw"), encoding="utf-8").read(), "screen_answer", "exec"), ns)
 for n in ("extension_server", "launcher_watch"): ns[n] = lambda *a: None
 ns["wake_watch"] = lambda *a: None
+ns["door_watch"] = lambda *a, **k: None
 ok = []
 def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good else "FAIL ") + name, extra if not good else "", flush=True)
 def steady(box):
@@ -95,7 +96,7 @@ def drive():
         SHORTANS["f"] = lambda p: '[{"q": "Unit of life?", "a": "cell"}]' if "study cards" in p else ""
         # every listed phrase is understood by what it stands for
         expect = {"what time is it": "It's ", "set a timer for 10 minutes": "Timer set", "remind me at 6pm to call home": "remind you at 6:00 PM",
-                  "what's up today": "It is ", "read this": "Some words", "quiz me": "Quiz time", "make cards from this": "card", "read my chapter to me": "Reading ",
+                  "what's up today": "It is ", "read this": "Reading Essay", "read this article": "Reading Essay", "watch this page for new jobs": "browser I work in", "what are you watching": "not watching any pages", "quiz me": "Quiz time", "make cards from this": "card", "read my chapter to me": "Reading ",
                   "study my cards": "Card 1 of", "how long is left on my timer": "left on", "note that the essay needs three sources": "Noted",
                   "read my notes": "Your notes", "what did you do today": "today", "where did I leave off": "", "what did I miss": "",
                   "open the microphone setting": "Settings", "quiet for an hour": "Quiet until", "turn the volume up": "Volume up", "lock my computer": "Locked",
@@ -104,7 +105,15 @@ def drive():
                   "read the whole page": "Reading ", "cite this page": "cited", "call this page my class site": "Open my class site",
                   "read this file to me": "Reading ", "close the file": "Closed", "send my essay to my phone": "sending essay",
                   "carry on reading": "Carrying on", "go back a bit": "Going back", "how many cards are due": "due today",
-                  "snooze": "remind you again", "snooze for an hour": "1 hour", "remind me again in 5 minutes": "5 minutes"}
+                  "snooze": "remind you again", "snooze for an hour": "1 hour", "remind me again in 5 minutes": "5 minutes",
+                  "carry on with that": "Carrying on with \"hand in the lab\"", "remind me on Friday at 5 to hand in the essay": "remind you on friday at 5:00 PM",
+                  "when the download finishes, open Steam": "when the download is done: open Steam", "never look at this app": "won't look at Notes",
+                  "never look at chase.com": "won't look at chase.com", "what do you never look at": "I never look at: chase.com"}
+        ns["private_in_front"] = lambda wanted: "Okay, I won't look at Notes."
+        def cut_off():  # a job that was cut off, for "carry on with that"
+            now = time.time() + 2
+            ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
+                             "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
         phrases = []
         for group, fits, phrase in ns["SAYINGS"]:
             if phrase not in phrases: phrases.append((phrase))
@@ -120,10 +129,11 @@ def drive():
                 ns["ATTACHED"].update(name="Essay.txt", text="Plants make food from light. " * 30)
                 ns["rang"]([{"at": 0, "text": "Reminder: x."}])
                 if "quiet" in words: pass
+                if phrase == "carry on with that": cut_off()
                 r = q(phrase); want = expect.get(phrase)
                 check("understood: " + phrase, r is not None and want is not None and want.lower() in str(r).lower(), r)
                 o["quiet_until"] = 0; ns["reading_hush"](); ns["QUIZ"]["on"] = False
-        time.sleep(1); ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []
+        time.sleep(1); ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []; q("stop watching"); o["never_look"] = []; ns["save_settings"]()
         # the list itself
         ui(box.new_chat); ns["ATTACHED"].update(name="", text=""); ns["RUNG"].update(at=0, items=[]); (ns["DATA_DIR"] / "readings.bin").unlink(missing_ok=True); (ns["DATA_DIR"] / "cards.bin").unlink(missing_ok=True)
         ns["connect_browser"] = lambda: 1/0; ns["port_open"] = lambda p: False

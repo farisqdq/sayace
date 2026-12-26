@@ -58,6 +58,16 @@ def check():
         tree = ast.parse(source)
     except SyntaxError:
         return problems
+    given = {}
+    for node in tree.body:  # one flat file: a name used twice silently breaks whatever used it first
+        names = ([node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else
+                 [part.id for target in node.targets for part in ast.walk(target)
+                  if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)] if isinstance(node, ast.Assign) else [])
+        for name in names:
+            grown = isinstance(node, ast.Assign) and name in {part.id for part in ast.walk(node.value) if isinstance(part, ast.Name)}
+            if name in given and not grown:  # (NAME = NAME + ... only adds to it)
+                problems.append(f"line {node.lineno} defines {name} again, which line {given[name]} already does")
+            given.setdefault(name, node.lineno)
     top = set(tree.body)
     for node in ast.walk(tree):
         names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else

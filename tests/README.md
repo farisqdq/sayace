@@ -31,6 +31,20 @@ The `e_*.py` files there are drivers for `wine/`: start `node serve.js ../../por
 anywhere; `doors.sh` runs the rest under Wine with the real relay. Every other driver that starts Ace with a phone linked
 has to replace `door_watch`, or a real helper is left running after the test.
 
+The `h_*.py` drivers in `wine/` are about jobs: cut off and carried on (`h_crash1.py`, then `h_crash2.py` with `H_KEEP=1`),
+reminders, and "when that finishes". They keep their own data folder and never sleep or shut down anything. The `i_*.py`
+drivers are about reading and watching pages (`i_watch.py` runs as part 1, then part 2). The `j_*.py` drivers are about the never look
+list; `j_move.py` drags windows about while pictures are taken, and is started through `j_desk.py`:
+
+    J_DRIVE=j_move.py J_PART=slow J_SECS=60 bash one.sh wp 520 j_desk.py 0 move 110
+
+(`J_PART` can also be `steady` or `wild`.) `k_join.py` checks where these three meet. `call.py`, `barge.py` and `noise.py` have to be run
+after any change, also one that has nothing to do with hearing: a name used twice once stopped Ace hearing anything.
+
+`pages/` reads made-up pages in a real Chromium, with the scripts Ace uses:
+
+    cd tests/pages && python3 scripts.py ../../screen_answer.pyw scripts.json && node run.js && python3 check.py && python3 browser.py 90
+
 `wine/words_*.py` check the status words and that every message says what to do next.
 
 `phone/` opens the phone page in an emulated iPhone, talks to a real Ace under Wine through the real relay code, and

@@ -19,3 +19,6 @@ key.txt
 .env
 .env.*
 *.acebackup
+# written by tests/pages
+tests/pages/out.json
+tests/pages/scripts.json

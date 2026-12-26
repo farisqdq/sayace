@@ -3,6 +3,7 @@ import os, time, threading, json, re
 ns = {"__name__": "sa"}; exec(compile(open(os.environ.get("APP", r"Z:\home\user\sayace\screen_answer.pyw"), encoding="utf-8").read(), "screen_answer", "exec"), ns)
 for n in ("extension_server", "launcher_watch"): ns[n] = lambda *a: None
 ns["wake_watch"] = lambda *a: None
+ns["door_watch"] = lambda *a, **k: None
 ok = []
 def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good else "FAIL ") + name, extra if not good else "", flush=True)
 def steady(box):
