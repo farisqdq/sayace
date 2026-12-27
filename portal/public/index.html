@@ -56,6 +56,7 @@
       <section id="call" hidden>
         <div class="dots"><i></i><i></i><i></i></div><span id="callState">Listening</span>
         <button id="skip" hidden>Skip</button><button id="mute">Mute</button><button id="hang" class="bad">Hang up</button>
+        <button type="button" id="holdBtn" class="go" hidden>Hold to talk</button>
       </section>
       <form id="write"><button type="button" id="snap" aria-label="Send a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button><input type="file" id="pick" accept="image/*" hidden><input id="text" placeholder="Ask, or say what to do" autocomplete="off" enterkeyhint="send"><button class="go">Send</button></form>
       <div class="row"><button id="talk" class="go">Talk</button><button id="stop" disabled>Stop the job</button></div>
@@ -71,6 +72,13 @@
   <fieldset><legend>Colour</legend><div id="colours"></div></fieldset>
   <label class="line"><input type="checkbox" id="aloud" checked> Say answers aloud</label>
   <label class="line"><input type="checkbox" id="saver"> Save data (a slower picture)</label>
+  <label class="line"><input type="checkbox" id="hold"> Hold to talk (for noisy places)</label>
+  <div id="pcSet" hidden>
+    <label>Voice<select id="setVoice"></select></label>
+    <label>Speed<select id="setSpeed"></select></label>
+    <label>Language<select id="setLanguage"></select></label>
+    <label>Model<select id="setModel"></select></label>
+  </div>
   <button id="buzz">Buzz me when Ace needs me</button><p id="buzzNote" class="note" hidden></p>
   <button id="toHome" hidden>Put Ace on my home screen</button>
   <button id="again" hidden>Restart Ace on the PC</button>

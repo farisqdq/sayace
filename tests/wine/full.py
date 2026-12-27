@@ -45,7 +45,7 @@ def drive():
             ui(lambda p=p: (setattr(box, "settings_page", p), box.build_settings()), 0.4)
             rows += len(lines(box.settings_rows))
         ui(lambda: (setattr(box, "settings_page", "AI"), box.build_settings()), 0.4)
-        check(f"settings has all its rows across its pages", rows == 74, rows)
+        check(f"settings has all its rows across its pages", rows == 78, rows)
         ui(lambda: box.crossfade(box.close_settings), 1.4); check("settings closes back to the answer", box.view == "answer" and geo().startswith("420x"), geo())
         for place, x in (("left", "+48+0"), ("right", "+1144+0"), ("center", "+596+0")):
             opt["place"] = place; ui(lambda: box.collapse(by_hand=True), 1.3)

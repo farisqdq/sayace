@@ -1,6 +1,6 @@
 // Several copies of the relay behind one door that picks one at random, as the host does. Now and then a line is cut.
 const net = require("net"), http = require("http"), fs = require("fs"), path = require("path"), { fork } = require("child_process");
-const R = path.join(__dirname, "../../.."), PORT = +process.env.PORT || 8801, COPIES = +process.env.COPIES || 3;
+const R = process.env.ROOT || path.join(__dirname, "../../.."), PORT = +process.env.PORT || 8801, COPIES = +process.env.COPIES || 3;
 if (process.argv[2]) {   // one copy: the relay, and the page
   const relay = require(R + "/portal/api/ws.js"), answer = relay.listeners("request")[0]; relay.removeAllListeners("request");
   const T = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };

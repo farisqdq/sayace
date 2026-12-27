@@ -15,15 +15,17 @@ class Talk:
                 return {"result": "", "is_error": True, "halted": True}
             piece(text)
         return {"result": "One, two."}
+foreign = [False]
 ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "locked_out"],
           {"threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
            "claude_talk": Talk(), "CALL": {"on": True, "muted": False}, "EAR": {"barge": False, "keyed": False}, "speech_ready": lambda: True,
-           "options": {"ears": "auto", "calls": True, "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True})
+           "options": {"ears": "auto", "calls": True, "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True, "talk_foreign": lambda: foreign[0],
+           "talk_question": lambda words, context: ("opus" if words.startswith("ask opus") else "haiku", words), "claude_once": Talk()})
 Ahead, ask = ns["Ahead"], ns["talk_ask"]
 def begin(words):
-    threading.Thread(target=Ahead.begin, args=(words,), daemon=True).start(); time.sleep(.13)
+    threading.Thread(target=Ahead.begin, args=(words, ""), daemon=True).start(); time.sleep(.13)
 def follow(words):
-    got = []; t = time.time(); report = ask(words, lambda text: got.append((text, time.time() - t))); return report, got
+    got = []; t = time.time(); report = ask("opus" if words.startswith("ask opus") else "haiku", words, lambda text: got.append((text, time.time() - t))); return report, got
 begin("same"); report, got = follow("same")
 check("the answer asked for ahead is used, from its first words", Talk.asked == ["same"] and "".join(g[0] for g in got) == "One, two." and got[0][1] < .05, (Talk.asked, got))
 check("and only once", Ahead.now is None)
@@ -35,6 +37,9 @@ real = Talk.ask; Talk.ask = lambda self, *a: (Talk.asked.append("x"), {"result":
 report, got = follow("broken"); check("one that failed is asked again", report["result"] == "One, two.", report)
 Talk.asked.clear(); begin("old"); Ahead.now.began -= 20; follow("old"); check("one from long ago is not used", Talk.asked == ["old", "old"], Talk.asked)
 
+Talk.asked.clear(); begin("ask opus this"); check("a question for another model is not asked ahead", Ahead.now is None and not Talk.asked)
+report, got = follow("ask opus this"); check("   and is asked as always", Talk.asked == ["ask opus this"] and report["result"] == "One, two.")
+
 class Mic:
     def since(self, start): return b"\0\0" * 100
 sent = []; look = ns["EarlyLook"](sent.append)
@@ -45,6 +50,7 @@ look.offer(Mic(), 1.0, 3.0, 3.35); check("another at the next pause", len(sent) 
 look.looking = False; ns["CALL"]["muted"] = True; look.offer(Mic(), 1.0, 4.0, 4.35); check("none while muted", len(sent) == 2); ns["CALL"]["muted"] = False
 for at in (4.5, 5.5, 6.5, 7.5): look.looking = False; look.offer(Mic(), 1.0, at, at + .35)
 check("four at most in one recording", len(sent) == 4, len(sent))
+foreign[0] = True; four = ns["EarlyLook"](sent.append); four.offer(Mic(), 1.0, 2.0, 2.35); check("none in another language (that takes seconds)", len(sent) == 4); foreign[0] = False
 # the name, looked at outside a call
 ns["CALL"]["on"] = False; said = ["Hey Ace."]
 ns["EarlyLook"].judge.__globals__.update(DATA_DIR=__import__("pathlib").Path("."), wav_store=lambda *a: None, quick_words=lambda *a: said[0], said_once=lambda w: w, NAME_HINT="",

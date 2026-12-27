@@ -114,7 +114,10 @@ def drive():
             now = time.time() + 2
             ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
-        phrases = []
+        expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
+                       "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar"})
+        ns["app_go"] = lambda *a, **k: None  # (no real calendar here)
+        phrases, began = [], time.time()
         for group, fits, phrase in ns["SAYINGS"]:
             if phrase not in phrases: phrases.append((phrase))
         for group, fits, phrase in ns["SAYINGS"]:
@@ -132,8 +135,9 @@ def drive():
                 if phrase == "carry on with that": cut_off()
                 r = q(phrase); want = expect.get(phrase)
                 check("understood: " + phrase, r is not None and want is not None and want.lower() in str(r).lower(), r)
-                o["quiet_until"] = 0; ns["reading_hush"](); ns["QUIZ"]["on"] = False
-        time.sleep(1); ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []; q("stop watching"); o["never_look"] = []; ns["save_settings"]()
+                o["quiet_until"] = 0; ns["reading_hush"](); ns["QUIZ"]["on"] = False; o.update(talk_language="en", talk_model="haiku", voice_name="alan", voice_speed="fast")
+        time.sleep(1); wait(lambda: any("Stopped" in str(i.get("text")) for i in box.chat_log) or box.chat_log and not ns["auto_running"] and time.time() - began > 45, 50)  # (the job that "carry on with that" began is over)
+        ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []; q("stop watching"); o["never_look"] = []; ns["save_settings"]()
         # the list itself
         ui(box.new_chat); ns["ATTACHED"].update(name="", text=""); ns["RUNG"].update(at=0, items=[]); (ns["DATA_DIR"] / "readings.bin").unlink(missing_ok=True); (ns["DATA_DIR"] / "cards.bin").unlink(missing_ok=True)
         ns["connect_browser"] = lambda: 1/0; ns["port_open"] = lambda p: False

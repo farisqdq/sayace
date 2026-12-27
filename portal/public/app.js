@@ -127,13 +127,13 @@ class Link {
 }
 
 // ---- looks and choices, kept on this phone only
-const prefs = Object.assign({ me: "", colour: 0, aloud: true, saver: false }, JSON.parse(localStorage.getItem("prefs") || "{}"));
+const prefs = Object.assign({ me: "", colour: 0, aloud: true, saver: false, hold: false }, JSON.parse(localStorage.getItem("prefs") || "{}"));
 const save = () => { localStorage.setItem("prefs", JSON.stringify(prefs)); dress(); };
 function dress() {
   document.body.className = "c" + prefs.colour;
   const h = new Date().getHours(), day = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   $("hello").textContent = prefs.me ? `${day}, ${prefs.me}` : pc.name || "Ace";
-  $("me").value = prefs.me; $("aloud").checked = prefs.aloud; $("saver").checked = prefs.saver;
+  $("me").value = prefs.me; $("aloud").checked = prefs.aloud; $("saver").checked = prefs.saver; $("hold").checked = prefs.hold;
   [...$("colours").children].forEach((b, i) => { b.classList.toggle("on", i === prefs.colour); b.setAttribute("aria-pressed", i === prefs.colour); });
 }
 const pc = { name: "" };
@@ -192,7 +192,7 @@ function reach(keys) {   // a page left at the PIN lets go of the PC after two m
       if (n.t === "removed") { link.end(); hang(); return forget("This phone was removed on your PC."); }
       if (n.t === "bye" && !typed) return link.end();
       if (n.t === "bye") { link.end(); hang(); return askPin(keys, n.text || "Your PC ended the connection."); }
-      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } pc.photo = +n.photo || 0; if (inside) { look(); sendShots(true); return; } inside = pc.was = true; setTimeout(() => sendShots(true), 0); pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
+      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; choices(n.set); working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } pc.photo = +n.photo || 0; if (inside) { look(); sendShots(true); return; } inside = pc.was = true; setTimeout(() => sendShots(true), 0); pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
       if (n.t === "home") return homeReady(n.key);
       if (n.t === "clip") return clip.got && clip.got(n.text || "");
       if (n.t === "key") return void keysFrom(b64(n.key)).then(k => kept("readwrite", s => s.put({ ...k, name: pc.name }, "pc")));
@@ -444,6 +444,7 @@ function heard(n) {
   else if (n.t === "work") { working(n.on); if (!n.on && $("log").lastElementChild?.className === "step now") $("log").lastElementChild.remove(); } else if (n.t === "limit") $("screenNote").textContent = n.text, show("screenNote");
   else if (n.t === "clear") show("asking", false);
   else if (n.t === "photo") photoThere(n);
+  else if (n.t === "set") choices(n.set);
   else if (n.t === "ask") { line(n.text); say(n.text); }
   else if (n.t === "confirm") { $("askText").textContent = n.pc ? `${n.text}\n\nThis one needs a click on the PC itself.` : n.text; $("yes").hidden = !!n.pc; show("asking"); if (prefs.folded) { prefs.folded = false; place(); } say(n.pc ? "This needs a click on the PC." : "Okay to go?"); }
   else if (n.t === "stopping") { $("stop").textContent = "Stopping"; $("stop").disabled = true; } else if (n.t === "stuck") { line(n.text, "step"); $("stop").textContent = "Stop the job"; $("stop").disabled = false; show("stuck"); $("log").scrollTop = $("log").scrollHeight; }
@@ -517,7 +518,7 @@ async function dial() {
   catch (e) { return line("The microphone is not allowed for this page. Allow it in the browser's settings for this site.", "step"); }
   finally { call.dialling = false; }
   Object.assign(call, { on: true, muted: false, bits: [], floor: null, loudAt: 0, talked: false, used: Date.now(), sent: 0, mine: 0, was: false, over: 0, learned: 0 });
-  show("call"); $("talk").disabled = true; $("mute").textContent = "Mute"; call.timer = setInterval(callState, 200);
+  show("call"); holdLook(); $("talk").disabled = true; $("mute").textContent = "Mute"; call.timer = setInterval(callState, 200);
 }
 // While Ace's voice plays, and for the moment it still hangs in the room, the microphone is not listened to at all. The
 // one way through is speech clearly louder than what the microphone picks up of that voice, for a quarter of a second.
@@ -525,10 +526,10 @@ function listen(heard, rate) {
   const now = Date.now();
   if (!call.on) return;
   waited();
+  if (prefs.hold) return held(heard, rate);
   if (call.muted || !link || link.closed) { call.bits = []; call.mine = 0; if (call.talked) { call.talked = false; if (pc.quick) link.note({ t: "hear", on: false }, true); } return; }
   let sum = 0; for (const v of heard) sum += v * v; const level = Math.sqrt(sum / heard.length), busy = talking();
-  const step = rate / 16000, small = new Int16Array(Math.floor(heard.length / step));
-  for (let i = 0; i < small.length; i++) { let a = 0, n = 0; for (let j = Math.floor(i * step); j < Math.floor((i + 1) * step); j++) { a += heard[j]; n++; } small[i] = Math.max(-1, Math.min(1, a / n)) * 32767; }
+  const small = shrink(heard, rate);
   if (busy) {
     if (!call.was) { call.was = true; call.over = 0; if (call.talked) { ship(call.bits); call.talked = false; } call.bits = []; }   // what you had said is sent as it was
     call.used = now; call.bits.push(small); while (call.bits.length > 6) call.bits.shift();
@@ -546,6 +547,11 @@ function listen(heard, rate) {
   // a newer PC gets each piece at a short pause and starts on it, while you can still go on
   if (now - call.loudAt > (pc.quick ? QUICK : PAUSE) * 1000 || long) { ship(call.bits); call.bits = []; call.talked = false; }
 }
+function shrink(heard, rate) {   // to what the PC listens to: 16000 numbers a second
+  const step = rate / 16000, small = new Int16Array(Math.floor(heard.length / step));
+  for (let i = 0; i < small.length; i++) { let a = 0, n = 0; for (let j = Math.floor(i * step); j < Math.floor((i + 1) * step); j++) { a += heard[j]; n++; } small[i] = Math.max(-1, Math.min(1, a / n)) * 32767; }
+  return small;
+}
 // How much of its own voice comes back through the microphone is learned from every reply (as a share of what is being
 // played), and speech has to be three times that. On a phone where the voice comes back as loud as you, only Skip stops it.
 function louder(level) {
@@ -558,11 +564,11 @@ function louder(level) {
   call.learned++; call.echo = share > call.echo ? call.echo * 0.6 + share * 0.4 : Math.max(0.05, call.echo * 0.99 + share * 0.01);
   return false;
 }
-function ship(bits) {
+function ship(bits, now = false) {   // now: act on it at once, with no wait for more
   const all = new Int16Array(bits.reduce((n, b) => n + b.length, 0)); let at = 0; for (const b of bits) { all.set(b, at); at += b.length; }
   if (all.length < 6400) { call.mine = 0; if (pc.quick) link.note({ t: "hear", on: false }, true); return; }
   call.sent = Date.now(); const bytes = new Uint8Array(all.buffer), size = 120000;
-  for (let i = 0; i < bytes.length; i += size) link.send(65, join([i + size >= bytes.length ? (pc.quick ? 2 : 1) : 0], bytes.subarray(i, i + size)));
+  for (let i = 0; i < bytes.length; i += size) link.send(65, join([i + size >= bytes.length ? (pc.quick && !now ? 2 : 1) : 0], bytes.subarray(i, i + size)));
 }
 function callState() {
   const now = Date.now(), hot = call.talked && now - call.loudAt < 500, busy = talking(), rest = call.muted || (busy && !call.talked) || !inside, dead = now - call.frame > 2500;
@@ -573,10 +579,57 @@ function callState() {
   }
   const thinking = !busy && !call.talked && call.sent && now - call.sent < 25000;
   $("call").className = rest && !busy || dead ? "rest" : busy && !call.talked ? "speaking" : hot ? "hot" : thinking ? "thinking" : ""; show("skip", busy);
-  $("callState").textContent = !inside ? "Reconnecting" : call.muted ? "Muted" : busy && !call.talked ? "Speaking" : dead ? "Turning the microphone back on" : hot ? "Hearing you" : call.talked ? "Take your time" : thinking ? (now - call.sent > 9000 ? "Still thinking" : "Thinking") : "Listening";
+  if (prefs.hold && !call.holding) $("call").className = dead ? "rest" : busy ? "speaking" : thinking ? "thinking" : "rest";
+  $("callState").textContent = prefs.hold ? (!inside ? "Reconnecting" : call.holding ? "Listening" : busy ? "Speaking" : dead ? "Turning the microphone back on" : thinking ? (now - call.sent > 9000 ? "Still thinking" : "Thinking") : "Hold to talk") : !inside ? "Reconnecting" : call.muted ? "Muted" : busy && !call.talked ? "Speaking" : dead ? "Turning the microphone back on" : hot ? "Hearing you" : call.talked ? "Take your time" : thinking ? (now - call.sent > 9000 ? "Still thinking" : "Thinking") : "Listening";
   if (now - call.used > 120000 && !busy && $("stop").disabled) hang();
 }
-function hang() { if (!call.on) return; call.on = false; call.mine = 0; if (call.talked && pc.quick) link.note({ t: "hear", on: false }, true); clearInterval(call.timer); if (call.node) { call.node.onaudioprocess = null; call.node.disconnect(); } call.stream.getTracks().forEach(t => t.stop()); call.node = call.stream = null; quiet(); call.bits = []; show("call", false); $("talk").disabled = false; }
+function hang() { if (!call.on) return; release(false); call.on = false; call.mine = 0; if (call.talked && pc.quick) link.note({ t: "hear", on: false }, true); clearInterval(call.timer); if (call.node) { call.node.onaudioprocess = null; call.node.disconnect(); } call.stream.getTracks().forEach(t => t.stop()); call.node = call.stream = null; quiet(); call.bits = []; show("call", false); $("talk").disabled = false; }
+
+// ---- hold to talk, for noisy places: the microphone counts only while the button (or the space bar) is held down.
+// Pressing stops Ace's voice at once; letting go sends what was said at once, with no waiting for a pause.
+function held(heard, rate) {
+  if (!call.holding || !link || link.closed) return;
+  call.bits.push(shrink(heard, rate)); call.mine = Date.now() + 2600; call.used = Date.now();
+  if (call.bits.reduce((n, b) => n + b.length, 0) > 16000 * 90) release();   // a button that stuck
+}
+function press() {
+  if (!call.on || !prefs.hold || call.holding) return;
+  unlock(); quiet(); Object.assign(call, { holding: true, bits: [], talked: false, was: false, muted: false, used: Date.now(), mine: Date.now() + 2600, sent: 0 });
+  if (pc.quick && link) link.note({ t: "hear", on: true }, true);
+  holdLook(); callState();
+}
+function release(send = true) {
+  if (!call.holding) return;
+  call.holding = false; call.mine = 0;
+  const bits = call.bits; call.bits = [];
+  if (send) ship(bits, true); else if (pc.quick && link) link.note({ t: "hear", on: false }, true);
+  holdLook(); callState(); waited();
+}
+function holdLook() {
+  const b = $("holdBtn"); show("holdBtn", prefs.hold); show("mute", !prefs.hold);
+  b.classList.toggle("down", !!call.holding); b.textContent = call.holding ? "Let go to send" : "Hold to talk"; b.setAttribute("aria-pressed", !!call.holding);
+}
+function holding() {
+  const b = $("holdBtn");
+  b.onpointerdown = e => { if (e.button) return; e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (err) { /* a finger already gone */ } press(); };
+  b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => release();
+  b.oncontextmenu = e => e.preventDefault();   // a long press is talking, not a menu
+  const space = e => e.code === "Space" && call.on && prefs.hold && !$("options").open && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  addEventListener("keydown", e => { if (space(e)) { e.preventDefault(); if (!e.repeat) press(); } });
+  addEventListener("keyup", e => { if (space(e)) { e.preventDefault(); release(); } });
+  addEventListener("blur", () => release()); addEventListener("pagehide", () => release());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
+}
+
+// ---- what is chosen on the PC: the voice, its speed, the language and the model. An older PC does not send this,
+// and then the rows stay hidden.
+const SPEEDS = { slow: "Slow", normal: "Normal", fast: "Fast", faster: "Faster" }, MODELS = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
+function choices(set) {
+  pc.set = set || null; show("pcSet", !!set); if (!set) return;
+  const fill = (id, list, chosen) => { $(id).replaceChildren(...list.map(([value, label]) => new Option(label, value))); $(id).value = chosen; };
+  fill("setVoice", set.voices, set.voice); fill("setSpeed", set.speeds.map(s => [s, SPEEDS[s] || s]), set.speed);
+  fill("setLanguage", set.languages, set.language); fill("setModel", set.models.map(m => [m, MODELS[m] || m]), set.model);
+}
 
 // ---- the clipboards of the phone and the PC. Each way is one tap, and nothing goes either way by itself.
 const clip = { got: null };
@@ -612,7 +665,10 @@ addEventListener("DOMContentLoaded", async () => {
   $("skip").onclick = quiet; addEventListener("pointerdown", unlock); addEventListener("keydown", unlock); touchScreen(); floating();
   $("toPc").onclick = toPc; $("fromPc").onclick = fromPc; $("clipNo").onclick = () => $("clipBox").close();
   $("zoom").onclick = () => flip(); $("next").onclick = () => link.note({ t: "screen" });
-  $("gear").onclick = () => $("options").showModal(); $("done").onclick = () => $("options").close();
+  $("gear").onclick = () => { $("options").showModal(); if (pc.set && inside) link.note({ t: "set" }, true); };
+  for (const [id, what] of [["setVoice", "voice"], ["setSpeed", "speed"], ["setLanguage", "language"], ["setModel", "model"]]) $(id).onchange = () => { link.note({ t: "set", [what]: $(id).value }); };
+  $("hold").onchange = () => { release(false); prefs.hold = $("hold").checked; save(); if (call.on) { Object.assign(call, { bits: [], talked: false, muted: false, mine: 0 }); $("mute").textContent = "Mute"; if (pc.quick && link) link.note({ t: "hear", on: false }, true); holdLook(); } };
+  holding(); $("done").onclick = () => $("options").close();
   $("me").oninput = () => { prefs.me = $("me").value.trim(); save(); }; $("aloud").onchange = () => { prefs.aloud = $("aloud").checked; save(); if (!prefs.aloud) quiet(); look(); }; $("saver").onchange = () => { prefs.saver = $("saver").checked; save(); look(); };
   $("forget").onclick = () => forget(); $("forget2").onclick = () => { $("options").close(); forget(); };
   document.addEventListener("visibilitychange", () => { if (!document.hidden && call.on) unlock(); if (!document.hidden && link) link.hurry(); look(); });
