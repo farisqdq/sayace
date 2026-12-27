@@ -18,7 +18,7 @@ class Talk:
 ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "locked_out"],
           {"threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
            "claude_talk": Talk(), "CALL": {"on": True, "muted": False}, "EAR": {"barge": False, "keyed": False}, "speech_ready": lambda: True,
-           "options": {"ears": "auto", "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True})
+           "options": {"ears": "auto", "calls": True, "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True})
 Ahead, ask = ns["Ahead"], ns["talk_ask"]
 def begin(words):
     threading.Thread(target=Ahead.begin, args=(words,), daemon=True).start(); time.sleep(.13)
@@ -45,5 +45,15 @@ look.offer(Mic(), 1.0, 3.0, 3.35); check("another at the next pause", len(sent) 
 look.looking = False; ns["CALL"]["muted"] = True; look.offer(Mic(), 1.0, 4.0, 4.35); check("none while muted", len(sent) == 2); ns["CALL"]["muted"] = False
 for at in (4.5, 5.5, 6.5, 7.5): look.looking = False; look.offer(Mic(), 1.0, at, at + .35)
 check("four at most in one recording", len(sent) == 4, len(sent))
+# the name, looked at outside a call
+ns["CALL"]["on"] = False; said = ["Hey Ace."]
+ns["EarlyLook"].judge.__globals__.update(DATA_DIR=__import__("pathlib").Path("."), wav_store=lambda *a: None, quick_words=lambda *a: said[0], said_once=lambda w: w, NAME_HINT="",
+    wake_heard=lambda w: "" if w == "Hey Ace." else w[9:] if w.startswith("Hey Ace") else None, only_name=lambda w: w == "Hey Ace.")
+def named(words, then=None):
+    said[0] = words; sent.clear(); ns["CALL"]["on"] = False; one = ns["EarlyLook"](sent.append); one.offer(Mic(), 1.0, 1.4, 1.7); good = one.judge(); ns["CALL"]["on"] = True
+    one.offer(Mic(), 1.0, then or 1.4, (then or 1.4) + .35); return good, one, len(sent)
+good, one, looks = named("Hey Ace."); check("only the name: it is not written out a second time", good and one.words == "Hey Ace." and one.upto == one.heard_to and looks == 1, (one.words, looks))
+good, one, looks = named("Hey Ace.", 2.6); check("   but it is when they went on", good and one.words == "" and looks == 2, (one.words, looks))
+good, one, looks = named("Hey Ace, what time"); check("   and when there was more than the name", good and one.words == "" and looks == 2, (one.words, looks))
 check("locked: it does not listen", ns["locked_out"]()); ns["options"]["locked_voice"] = True; check("unless the user allowed it", not ns["locked_out"]())
 print("all good" if all(ok) else "%d FAILED" % (len(ok) - sum(ok)), len(ok))

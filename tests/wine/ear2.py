@@ -166,22 +166,31 @@ def drive_ahead():
             check(name, heard and real and words(real[-1][1].lower()) and (not only or len(real) == 1), (asks, played)); times.append(played[0] - end if played else 99)
             print("      first sound %.2f s after the last word; asked %s" % (times[-1], [("%.2f" % (a[0] - end), a[1], a[2]) for a in asks]), flush=True); print("         " + ", ".join("%s @%.2f" % (n, t - end) for n, t in steps if t > end - 1), flush=True); steps[:] = []; over()
         end = mic.play(say("Hey Ace, what is the tallest mountain in Africa?")); told("name and question in one breath", end, lambda w: "mountain" in w)
-        for n, q in enumerate(("What is a good name for a small brown dog?", "How many ounces are there in a pound?", "I think cats are better than dogs.")):
+        for n, q in () if os.environ.get("E_SHORT") else enumerate(("What is a good name for a small brown dog?", "How many ounces are there in a pound?", "I think cats are better than dogs.")):
             if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5)
             end = mic.play(say(q)); told("in the call: " + q, end, lambda w: q.split()[-1].strip("?.") in w)
-        for gap in (.45, .7, .9):
+        shown = []; real_text = box.call_tick
+        def watched(): real_text(); shown.append(str(getattr(box, "call_shown", "") or "")); shown[:] = sorted(set(shown))
+        box.call_tick = watched
+        for gap in () if os.environ.get("E_SHORT") else (.45, .7, .9):
             if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5)
             end = mic.play(say("How high is the tallest mountain?") + quiet(gap) + say("And how long does it take to climb it?")); time.sleep(max(0, end - time.time() - .1)); early = len(played)
             told("they go on after %.2f s: nothing is said in between, and both are answered together" % gap, end, lambda w: "tallest" in w and "climb" in w, only=False); check("   (quiet until they had finished)", early == 0, early)
+            if gap == .9: check("   and the first half was in the call window while they were still talking", any("How high" in w and "climb" not in w for w in shown), shown)
+            shown.clear()
         if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5); over()
         end = mic.play(say("Open the calculator for me please.")); wait(lambda: jobs, 8); check("something to do is not asked as a question", not asks, asks)
-        print("      middle of the plain ones: %.2f s" % sorted(times[:4])[1], flush=True)
+        print("      middle of the plain ones: %.2f s" % sorted(times[:4])[len(times[:4]) // 2 - (len(times[:4]) > 1)], flush=True)
         # On a PC that makes out words in 0.3 s the answer is asked for during the pause, and that one is used.
         root.after(0, box.end_call); time.sleep(2); over(); now = [""]; real_ears = ns["ear_ask"]
-        mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(2.0); over(); times2 = []
+        times2 = []
+        for _ in range(2):  # (a busy machine may need longer for the name)
+            if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 10)
+        time.sleep(2.0); over()
         def quick(sound, *a, **k): time.sleep(.3); return now[0]
         ns["ear_ask"] = quick
         for q in ("What is a good name for a small brown dog?", "How many ounces are there in a pound?", "I think cats are better than dogs."):
+            print("      before:", CALL["on"], box.call_thinking, box.chat_waiting, ns["auto_running"], ns["busy"].is_set(), box.call_queue, repr(box.call_note), jobs, flush=True)
             now[0] = q; end = mic.play(say(q)); told("a quick PC: " + q, end, lambda w: q.split()[-1].strip("?.") in w); times2.append(times[-1])
         print("      middle on a quick PC: %.2f s" % sorted(times2)[1], flush=True); ns["ear_ask"] = real_ears
         # Windows is locked in the middle of the call, then the name is said; then the same with "Answers while locked" on.

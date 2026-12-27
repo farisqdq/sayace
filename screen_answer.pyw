@@ -4070,8 +4070,10 @@ class EarlyLook:
             if self.upto != self.heard_to:
                 return  # they have gone on meanwhile
             self.words, plain = words, tidy_said(words)
+            if plain and not only_name(plain):
+                CALL["hears"] = (" ".join([*before, plain]), time.time())
             if plain and re.search(r"[.!?]\W*$", plain) and not breaks_off(plain):
-                request = wake_heard(plain)
+                request = "" if before else wake_heard(plain)
                 events.put(("call_ahead", (call, " ".join([*before, with_end(request, plain) if request else plain]))))
         except Exception:
             log_error("the words at a pause")
@@ -4086,7 +4088,7 @@ class EarlyLook:
         if self.at is None or not hasattr(mic, "since") or not (
                 now - began >= self.at or now - last > 0.25 and now - began > 0.45 and not self.tries) or not self.worth_it():
             return  # (asked each time: a recording that began while the last call was closing counts too)
-        self.at, self.sound = None, mic.since(began - 0.3)
+        self.at, self.sound, self.upto = None, mic.since(began - 0.3), last
         self.send(self)
 
     def judge(self):
@@ -4094,8 +4096,13 @@ class EarlyLook:
         path = DATA_DIR / "sa_early.wav"
         wav_store(path, self.sound)
         self.tries += 1
+        upto = self.upto
         said = quick_words(path, NAME_HINT)
         if wake_heard(said) is not None and said_once(said) == said:
+            # Only the name: unless they say more, that is all there is to write down. (Written out once more, so short a sound
+            # now and then came back as nonsense, which was then answered.)
+            if self.upto == upto:
+                self.words, self.upto = (said, upto) if only_name(said) else ("", None)
             return True
         if self.tries == 1:
             self.at = 1.8
@@ -4309,7 +4316,7 @@ def hold_watcher():
         if not user32.GetAsyncKeyState(key["vk"]) & 0x8000:
             if options["calls"] and mic_busy.is_set() and not auto_running and not CALL["on"]:
                 # A tap: a call opens, which stays through pauses. The recording already going is its beginning.
-                CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time(), parts="")
+                CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time(), parts="", hears=("", 0.0))
                 events.put(("call_start", True))
             return
         voice_hold.set()
@@ -4412,7 +4419,8 @@ def with_end(request, said):
 # ----- the voice call. Saying the name (or pressing the Talk hotkey) opens it, and it stays open: the user
 # just talks, and hangs up when done. One thread records without a break, a second turns each stretch of speech
 # into words while the first is already listening again, so nothing said in between is lost.
-CALL = {"on": False, "muted": False, "voice": True, "id": 0, "began": 0.0, "active": 0.0, "parts": "", "turns": 0}
+CALL = {"on": False, "muted": False, "voice": True, "id": 0, "began": 0.0, "active": 0.0, "parts": "", "turns": 0,
+        "hears": ("", 0.0)}  # hears: the words so far, made out at a pause while they are still being said, and when
 EAR = {"louds": collections.deque(maxlen=120), "floor": None, "level": 0.0, "loud_at": 0.0, "running": False, "owed": False, "first": None,
        "voice": None, "peak": 0, "other_at": 0.0, "top": 0, "ever": 0, "keyed": False, "turned": [], "looks": {}, "barge": False}  # what the microphone thread knows
 # (top: the loudest reading since the call opened; keyed: it was opened with the hotkey, and they have not said anything yet)
@@ -4681,12 +4689,15 @@ def ear_mind(pieces, over):
                     threading.Thread(target=voice_heard, args=(wav_sound(path),), daemon=True).start()
                 if not barged:  # (over Ace's own voice it is the two together)
                     EAR["voice"] = peak if opener or not EAR["voice"] else 0.7 * EAR["voice"] + 0.3 * peak
-                parts.append(said)
+                request = "" if parts else wake_heard(said)  # (the name again, out of habit)
+                parts.append(with_end(request, said) if request else said)
                 last, EAR["turned"] = loud, []
                 CALL["active"] = time.time()
         if not CALL["on"]:
             parts = []
         CALL["parts"] = " ".join(parts)
+        if path:
+            CALL["hears"] = ("", 0.0)
         if parts and pieces.empty():
             quiet = time.time() - max(last, EAR["loud_at"] if EAR["loud_at"] > noise else 0.0)
             # A finished sentence is answered soon; should they go on after all, the two are put together. One
@@ -22372,7 +22383,7 @@ class AnswerBox:
         if getattr(self, "call_panel", None):
             return
         if not CALL["on"]:
-            CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time(), parts="")
+            CALL.update(on=True, muted=False, voice=True, began=time.time(), active=time.time(), parts="", hears=("", 0.0))
         threading.Thread(target=big_ear_warm, daemon=True).start()
         threading.Thread(target=tv_hush, args=(True,), daemon=True).start()
         if not tapped:
@@ -22542,7 +22553,7 @@ class AnswerBox:
         """Hang up. From here nothing that was said, or is said after, is read or acted on; only the name
         is listened for again (when the wake word is on). A job already running is left to finish quietly."""
         CALL["id"] += 1  # words still being made out belong to the old call, and are dropped
-        CALL.update(on=False, muted=False, voice=True, parts="")
+        CALL.update(on=False, muted=False, voice=True, parts="", hears=("", 0.0))
         CALL_WINDOW.update(open=False, handle=None)
         ROLE["text"] = ""  # (what was said is kept a little, for "how did I do")
         threading.Thread(target=tv_hush, args=(False,), daemon=True).start()
@@ -22582,7 +22593,8 @@ class AnswerBox:
                 "Nothing heard yet. Is your mic on?" if deaf else "I hear you." if hearing else
                 "Skipped another voice." if now - EAR["other_at"] < 1.5 else "Take your time." if CALL["parts"] else
                 "I can still hear you." if working else "")
-        words = "" if CALL["muted"] else CALL["parts"] or self.call_note
+        so_far, at = CALL["hears"]
+        words = "" if CALL["muted"] else so_far if so_far and now - at < 6 else CALL["parts"] or self.call_note
         slow, words = slow_call(self, "", words)
         self.call_extra = "," + slow.rsplit(",", 1)[1] if "," in slow else ""  # the seconds, when something is slow
         word, colour, step = ace_state(self)
