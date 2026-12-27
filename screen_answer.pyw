@@ -6378,7 +6378,8 @@ STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|ca
 
 WHATS_NEW = ("New in 5.62: in a call Ace makes out your words during your first short pause and starts on the answer right "
              "then, so it talks back sooner. If you carry on, it drops that and waits. Your words show in the call window while "
-             "you talk. While Windows is locked Ace no longer listens, so nobody else can use it; \"Answers while locked\" in "
+             "you talk. Now and then it choked on a cut-off word and heard nothing for ten seconds or more; it now gets over "
+             "that in a few. While Windows is locked Ace no longer listens, so nobody else can use it; \"Answers while locked\" in "
              "Settings, Voice changes that.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
