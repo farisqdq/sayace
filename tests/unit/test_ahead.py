@@ -1,0 +1,49 @@
+"""The answer asked for at a pause (Ahead), when a pause is looked at (EarlyLook.pause), and the locked PC."""
+import os, sys, threading, time, json, re, collections
+sys.path.insert(0, os.path.dirname(__file__))
+from load import load
+ok = []
+def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good else "FAIL ") + name, "" if good else extra)
+
+class Talk:
+    asked = []
+    def ask(self, message, model, wait, piece):
+        Talk.asked.append(json.loads(message)["message"]["content"][0]["text"])
+        for text in ("One, ", "two."):
+            time.sleep(.1)
+            if threading.current_thread().unwanted() if hasattr(threading.current_thread(), "unwanted") else False:
+                return {"result": "", "is_error": True, "halted": True}
+            piece(text)
+        return {"result": "One, two."}
+ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "locked_out"],
+          {"threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
+           "claude_talk": Talk(), "CALL": {"on": True, "muted": False}, "EAR": {"barge": False, "keyed": False}, "speech_ready": lambda: True,
+           "options": {"ears": "auto", "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True})
+Ahead, ask = ns["Ahead"], ns["talk_ask"]
+def begin(words):
+    threading.Thread(target=Ahead.begin, args=(words,), daemon=True).start(); time.sleep(.13)
+def follow(words):
+    got = []; t = time.time(); report = ask(words, lambda text: got.append((text, time.time() - t))); return report, got
+begin("same"); report, got = follow("same")
+check("the answer asked for ahead is used, from its first words", Talk.asked == ["same"] and "".join(g[0] for g in got) == "One, two." and got[0][1] < .05, (Talk.asked, got))
+check("and only once", Ahead.now is None)
+Talk.asked.clear(); begin("the first half"); one = Ahead.now; report, got = follow("the first half and the second")
+check("they went on: it is dropped, and the whole question is asked", one.off and Talk.asked[-1] == "the first half and the second" and "".join(g[0] for g in got) == "One, two.", Talk.asked)
+Talk.asked.clear(); begin("one"); first = Ahead.now; begin("two"); check("a second pause drops the first answer", first.off and not Ahead.now.off); follow("two"); check("   and the second is used", Talk.asked == ["one", "two"], Talk.asked)
+Talk.asked.clear(); report, got = follow("nothing ahead"); check("without one it asks as always", Talk.asked == ["nothing ahead"] and report["result"] == "One, two.")
+real = Talk.ask; Talk.ask = lambda self, *a: (Talk.asked.append("x"), {"result": "", "is_error": True})[1]; begin("broken"); Talk.ask = real
+report, got = follow("broken"); check("one that failed is asked again", report["result"] == "One, two.", report)
+Talk.asked.clear(); begin("old"); Ahead.now.began -= 20; follow("old"); check("one from long ago is not used", Talk.asked == ["old", "old"], Talk.asked)
+
+class Mic:
+    def since(self, start): return b"\0\0" * 100
+sent = []; look = ns["EarlyLook"](sent.append)
+look.offer(Mic(), 1.0, 2.0, 2.1); check("no look while they are talking", not sent)
+look.offer(Mic(), 1.0, 2.0, 2.35); check("a look at the first short pause", len(sent) == 1)
+look.offer(Mic(), 1.0, 2.0, 2.5); look.looking = False; look.offer(Mic(), 1.0, 2.0, 2.6); check("one look for one pause", len(sent) == 1)
+look.offer(Mic(), 1.0, 3.0, 3.35); check("another at the next pause", len(sent) == 2)
+look.looking = False; ns["CALL"]["muted"] = True; look.offer(Mic(), 1.0, 4.0, 4.35); check("none while muted", len(sent) == 2); ns["CALL"]["muted"] = False
+for at in (4.5, 5.5, 6.5, 7.5): look.looking = False; look.offer(Mic(), 1.0, at, at + .35)
+check("four at most in one recording", len(sent) == 4, len(sent))
+check("locked: it does not listen", ns["locked_out"]()); ns["options"]["locked_voice"] = True; check("unless the user allowed it", not ns["locked_out"]())
+print("all good" if all(ok) else "%d FAILED" % (len(ok) - sum(ok)), len(ok))

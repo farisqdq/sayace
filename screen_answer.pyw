@@ -4060,6 +4060,8 @@ class EarlyLook:
     def make_out(self, before, call):
         """In ear_mind: the words up to this pause. before: what they said before this recording and is not answered yet."""
         try:
+            if self.upto != self.heard_to:
+                return  # they have gone on already, and the rest of it must not wait for this
             held = loud_part(self.sound)
             peak = max(map(abs, memoryview(held[:len(held) // 2 * 2]).cast("h")[::64]), default=0)
             if len(only_mine(self.sound, opening=EAR["keyed"], soft=softer(peak))) < len(held) - 3200:
@@ -17136,13 +17138,12 @@ def produce_file(request, png):
         raise RuntimeError("the reply had nothing in it")
     folder = made_folder()
     name = re.sub(r"[^A-Za-z0-9 _-]+", "", str(deck.get("title") or "Untitled")).strip()[:60] or "Untitled"
-    name = f"{name} {time.strftime('%H%M')}"
     as_slides = bool(deck.get("slides")) and (str(deck.get("make", "")).lower() != "document" or not deck.get("sections"))
     if as_slides:
-        path = folder / (name + ".pptx")
+        path = free_name(folder, f"{name} {time.strftime('%H%M')}", ".pptx")
         count = deck_file(deck, path)
         slides = [slide for slide in deck["slides"] if isinstance(slide, dict)][:30]
-        notes = folder / (name + " notes.txt")
+        notes = folder / (path.stem + " notes.txt")
         notes.write_text("\n\n".join(
             f"Slide {number}: {slide.get('heading', '')}\n{slide.get('notes', '')}"
             for number, slide in enumerate(slides, 2)), encoding="utf-8")
@@ -17150,7 +17151,7 @@ def produce_file(request, png):
         where = f"{path}\nWhat to say on each slide: {notes}\nFor Google Slides: File, Import slides, Upload."
         outline = "\n".join(f"{number}.  {slide.get('heading', '')}" for number, slide in enumerate(slides, 2))
     else:
-        path = folder / (name + ".docx")
+        path = free_name(folder, f"{name} {time.strftime('%H%M')}", ".docx")
         count = doc_file(deck, path)
         headline = f"Document ready: about {count} words"
         where = f"{path}\nFor Google Docs: File, Open, Upload."
@@ -22731,7 +22732,7 @@ class AnswerBox:
             return
         try:
             CHATS_DIR.mkdir(parents=True, exist_ok=True)
-            self.chat_id = self.chat_id or time.strftime("%Y%m%d-%H%M%S")
+            self.chat_id = self.chat_id or free_name(CHATS_DIR, time.strftime("%Y%m%d-%H%M%S"), ".json").stem
             first = next((item["text"] for item in self.chat_log if item["kind"] == "you"), "Chat")
             (CHATS_DIR / f"{self.chat_id}.json").write_text(json.dumps(
                 {"title": self.chat_title or " ".join(first.split())[:70], "titled": self.chat_titled,
