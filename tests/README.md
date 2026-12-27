@@ -41,6 +41,10 @@ list; `j_move.py` drags windows about while pictures are taken, and is started t
 (`J_PART` can also be `steady` or `wild`.) `k_join.py` checks where these three meet. `call.py`, `barge.py` and `noise.py` have to be run
 after any change, also one that has nothing to do with hearing: a name used twice once stopped Ace hearing anything.
 
+The `l_*.py` drivers are about what a job asks before it acts (`l_gate.py`: paying, commands, programs, saved sign-ins, deleting for
+good) and "walk me through this" and "find the lease with the pet rule" (`l_walk.py`). `TMPDIR` has to be unset, or `wineserver`
+crashes on a long path.
+
 `ear1.py` says "hey Ace", "yo Ace" and "Ace" to a stand-in microphone (`E_LEVEL=raw|old|dead|error`: what Windows says about
 the loudness). `real_ears.sh PREFIX DISPLAY` does the same, and the Talk key, through a real recording device. Run it after any change
 to how sound is recorded: every other voice test replaces the microphone, and all of them passed while Ace was deaf on real PCs.

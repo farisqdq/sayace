@@ -5,7 +5,7 @@ SRC = open(os.environ.get("APP", os.path.join(os.path.dirname(os.path.abspath(__
 tree = ast.parse(SRC)
 want = ["read_time", "DAY_NAMES", "NUMBER_WORDS", "UNIT_SECONDS", "read_reminder", "read_named_day", "THEN_WORDS", "then_words",
         "_PC", "POWER_SAID", "power_words", "power_asked", "power_kind", "doing_kind", "HAND_IN_WORDS", "SEND_WORDS", "_SENDS",
-        "RUNNABLE", "JOB_CARRY", "UNSAVED_TITLE", "watch_wait", "RESTART_WORDS", "wants_restart", "STOP_WORDS",
+        "RUNNABLE", "runs", "JOB_CARRY", "UNSAVED_TITLE", "watch_wait", "RESTART_WORDS", "wants_restart", "STOP_WORDS",
         "power_beside", "HELD_YES", "CALL_OFF", "HELD_FOR", "power_wait", "download_worker", "download_files",
         "downloads_folder", "HALF_FILES", "WATCH_PACE"]
 ns = {"re": re, "time": time, "datetime": datetime}

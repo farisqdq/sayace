@@ -154,7 +154,7 @@ def drive():
         check("no microphone", wait(lambda: pill()[0] == "Not listening: no microphone", 1), pill()); shot("not_mic")
         ns["wake"]["problem"] = "the listener stopped"; check("listener stopped", wait(lambda: pill()[0] == "Not listening: the listener stopped", 1), pill())
         o.update(wake=False); ns["LIMIT"].update(until=time.time() + 3600, check=time.time() + 3600)
-        check("plan used up", wait(lambda: pill()[0] == "Not listening: Claude plan used up", 1), pill()); shot("not_plan")
+        check("plan used up", wait(lambda: pill()[0].startswith("Claude is out until "), 1), pill()); shot("not_plan")
         ns["LIMIT"].update(until=0.0, check=0.0); check("then quiet again", wait(lambda: pill()[0] == "", 1), pill())
         # the Talk key, no call: the real label
         o["calls"] = False

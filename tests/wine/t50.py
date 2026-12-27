@@ -24,7 +24,7 @@ def drive():
         check("each step stays, ticked, with what it does now below", f"{tick}  I'm opening Spotify" in t and f"{tick}  I'm turning it down to 30" in t and f"{arrow}  Working out what to do next..." in t and "Looking at" not in t, t); shot("n1.png")
         check("a step is said aloud, not all on top of each other", said == ["I'm opening Spotify"], said)
         ev.put(("task_step", "I'm clicking Send")); time.sleep(.4); check("the step being done has the arrow", f"{arrow}  I'm clicking Send" in text(), text())
-        ns["task_gate"].clear(); ns["PORTAL"]["pc_only"] = False; box.listen_confirm = lambda *a: None; ev.put(("task_confirm", ("I'm sending the email to Ms. Carter", False))); time.sleep(.6); check("asks plainly, on screen and aloud", "Okay if I do this?" in text() and said[-1] == "I'm sending the email to Ms. Carter. Okay?", said); shot("n2.png")
+        ns["task_gate"].clear(); ns["PORTAL"]["pc_only"] = False; box.listen_confirm = lambda *a: None; ev.put(("task_confirm", ("I'm sending the email to Ms. Carter", False))); time.sleep(.6); check("asks plainly, on screen and aloud", "Okay if I do this?" in text() and said[-1] == "I'm sending the email to Ms. Carter. Shall I?", said); shot("n2.png")
         ui(lambda: box.answer_task(False)); ns["auto_running"] = False; box.voice_job = False
         # the dots
         ns["ear_ready"] = lambda: None; ns["EAR"]["running"] = True; ui(box.start_call, 1.2); EAR = ns["EAR"]

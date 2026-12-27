@@ -110,13 +110,14 @@ def drive():
                   "when the download finishes, open Steam": "when the download is done: open Steam", "never look at this app": "won't look at Notes",
                   "never look at chase.com": "won't look at chase.com", "what do you never look at": "I never look at: chase.com"}
         ns["private_in_front"] = lambda wanted: "Okay, I won't look at Notes."
+        ns["hunt_places"] = lambda: []  # (what is in this PC's own folders does not matter here)
         def cut_off():  # a job that was cut off, for "carry on with that"
             now = time.time() + 2
             ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
         expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
                        "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
-                       "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think"})
+                       "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think"})
         ns["app_go"] = lambda *a, **k: None  # (no real calendar here)
         phrases, began = [], time.time()
         for group, fits, phrase in ns["SAYINGS"]:

@@ -192,7 +192,7 @@ function reach(keys) {   // a page left at the PIN lets go of the PC after two m
       if (n.t === "removed") { link.end(); hang(); return forget("This phone was removed on your PC."); }
       if (n.t === "bye" && !typed) return link.end();
       if (n.t === "bye") { link.end(); hang(); return askPin(keys, n.text || "Your PC ended the connection."); }
-      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; choices(n.set); working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } pc.photo = +n.photo || 0; if (inside) { look(); sendShots(true); return; } inside = pc.was = true; setTimeout(() => sendShots(true), 0); pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); state("Connected", true); show("next", n.screens > 1); place(); look(); return; }
+      if (n.t === "in") { link.admit(n.rel); $("gateNote").textContent = ""; choices(n.set); working(n.working); show("again", !!n.restart); if (!!n.wake !== !!prefs.wakes) { prefs.wakes = !!n.wake; save(); } pc.photo = +n.photo || 0; if (inside) { look(); sendShots(true); return; } inside = pc.was = true; setTimeout(() => sendShots(true), 0); pc.name = n.pc; pc.voice = !!n.voice; pc.home = !!n.home; pc.quick = !!n.quick; pc.push = n.push || ""; pc.point = !!n.point; show("clips", !!n.clip); show("snap", !!n.photo); buzzing(true); unmark(); show("toHome", pc.home && !APP); if (pc.home && !APP && !prefs.homeShown && matchMedia("(pointer: coarse)").matches) { prefs.homeShown = true; save(); toHome(); } dress(); doing(); show("next", n.screens > 1); place(); look(); return; }
       if (n.t === "home") return homeReady(n.key);
       if (n.t === "clip") return clip.got && clip.got(n.text || "");
       if (n.t === "key") return void keysFrom(b64(n.key)).then(k => kept("readwrite", s => s.put({ ...k, name: pc.name }, "pc")));
@@ -242,6 +242,10 @@ async function scan() {
   }
 }
 const state = (text, on = false) => { $("link").textContent = text; $("link").classList.toggle("on", on); };
+// What Ace is at, in the place where it says "Connected": also for somebody who types and has no call going.
+let typedAt = 0;   // when the last typed words went off, until something comes back
+function doing() { if (inside && link && !link.closed) state(!$("stop").disabled || $("stop").textContent === "Stopping" ? "Working" : typedAt && Date.now() - typedAt < 60000 ? "Thinking" : "Connected", true); }
+setInterval(() => { if (typedAt && Date.now() - typedAt >= 60000) { typedAt = 0; doing(); } }, 5000);
 
 // ---- the PC's screen: fitted to this one. Pinch or scroll to zoom, drag to move, double tap for fill and fit.
 let drawing = false, asked = "";
@@ -437,20 +441,21 @@ function floating() {
 }
 
 // ---- the conversation
-function line(text, kind = "") { const p = document.createElement("p"); p.textContent = text; p.className = kind; if (kind === "me" && call.on) call.sent = Date.now(); if (kind === "" ) call.sent = 0; if ($("log").lastElementChild?.className === "step now") $("log").lastElementChild.remove(); $("log").append(p); while ($("log").childElementCount > 120) $("log").firstElementChild.remove(); $("log").scrollTop = $("log").scrollHeight; }
+function line(text, kind = "") { const p = document.createElement("p"); p.textContent = text; p.className = kind; if (kind === "me" && call.on) call.sent = call.open = Date.now(); if (kind === "") { call.sent = call.open = 0; if (typedAt) { typedAt = 0; doing(); } } if ($("log").lastElementChild?.className === "step now") $("log").lastElementChild.remove(); $("log").append(p); while ($("log").childElementCount > 120) $("log").firstElementChild.remove(); $("log").scrollTop = $("log").scrollHeight; }
 function heard(n) {
   if (n.t === "say") { line(n.text); say(n.text); } else if (n.t === "you") { line(n.text, "me"); call.mine = 0; if (sound.wait.length) { sound.skipped = sound.wait[0][1]; sound.wait = []; } }   // a reply to the half before it is not said any more
  else if (n.t === "step") line(n.now ? n.text + "..." : n.text, n.now ? "step now" : "step");
   else if (n.t === "work") { working(n.on); if (!n.on && $("log").lastElementChild?.className === "step now") $("log").lastElementChild.remove(); } else if (n.t === "limit") $("screenNote").textContent = n.text, show("screenNote");
   else if (n.t === "clear") show("asking", false);
+  else if (n.t === "nothing") call.sent = call.open || 0;   // no words in what was sent: only a question before it is still thought about
   else if (n.t === "photo") photoThere(n);
   else if (n.t === "set") choices(n.set);
   else if (n.t === "ask") { line(n.text); say(n.text); }
-  else if (n.t === "confirm") { $("askText").textContent = n.pc ? `${n.text}\n\nThis one needs a click on the PC itself.` : n.text; $("yes").hidden = !!n.pc; show("asking"); if (prefs.folded) { prefs.folded = false; place(); } say(n.pc ? "This needs a click on the PC." : "Okay to go?"); }
+  else if (n.t === "confirm") { call.sent = call.open = typedAt = 0; doing(); $("askText").textContent = n.pc ? `${n.text}\n\nThis one needs a click on the PC itself.` : n.text; $("yes").hidden = !!n.pc; show("asking"); if (prefs.folded) { prefs.folded = false; place(); } say(n.pc ? "This needs a click on the PC." : "Shall I?"); }
   else if (n.t === "stopping") { $("stop").textContent = "Stopping"; $("stop").disabled = true; } else if (n.t === "stuck") { line(n.text, "step"); $("stop").textContent = "Stop the job"; $("stop").disabled = false; show("stuck"); $("log").scrollTop = $("log").scrollHeight; }
   else if (n.t === "note") line(n.text, "step"); else if (n.t === "file") offered(n); else if (n.t === "past") { if (!$("log").querySelector("p:not(.file)")) n.items.forEach(i => line(i.text, i.me ? "me" : "")); } else if (n.t === "echo") call.echo = Math.min(4, call.echo * 2);
 }
-function send(text) { if (spot) setTimeout(unmark, 0); if (!link || link.closed || !pc.was) return line("Not connected yet. Give it a moment.", "step"); line(text, "me"); if (!inside) line("Your PC is out of reach right now. This goes to it if it is back within half a minute.", "step"); link.note({ t: "text", text }); }
+function send(text) { if (spot) setTimeout(unmark, 0); if (!link || link.closed || !pc.was) return line("Not connected yet. Give it a moment.", "step"); line(text, "me"); if (!inside) line("Your PC is out of reach right now. This goes to it if it is back within half a minute.", "step"); link.note({ t: "text", text }); typedAt = Date.now(); doing(); }
 
 // ---- Ace's voice. The PC makes it and sends it in pieces, which are played one after the other here.
 const PAUSE = 2.2, QUICK = 0.5, call = { on: false, muted: false, echo: 0.3, over: 0, learned: 0 }, sound = { ctx: null, next: 0, more: false, at: 0, turn: 0, skipped: 0, playing: new Set(), until: 0, loud: [], wait: [] };
@@ -512,12 +517,12 @@ async function microphone() {
 }
 async function dial() {
   if (call.on || call.dialling) return;
-  if (!navigator.mediaDevices?.getUserMedia) return line("This browser cannot use the microphone.", "step");
+  if (!navigator.mediaDevices?.getUserMedia) return line("This browser cannot use the microphone. Open this page in Safari or Chrome.", "step");
   call.dialling = true; unlock();
   try { await microphone(); }
   catch (e) { return line("The microphone is not allowed for this page. Allow it in the browser's settings for this site.", "step"); }
   finally { call.dialling = false; }
-  Object.assign(call, { on: true, muted: false, bits: [], floor: null, loudAt: 0, talked: false, used: Date.now(), sent: 0, mine: 0, was: false, over: 0, learned: 0 });
+  Object.assign(call, { on: true, muted: false, bits: [], floor: null, loudAt: 0, talked: false, used: Date.now(), sent: 0, open: 0, mine: 0, was: false, over: 0, learned: 0 });
   show("call"); holdLook(); $("talk").disabled = true; $("mute").textContent = "Mute"; call.timer = setInterval(callState, 200);
 }
 // While Ace's voice plays, and for the moment it still hangs in the room, the microphone is not listened to at all. The
@@ -577,10 +582,11 @@ function callState() {
     call.fixing = true; unlock();
     setTimeout(async () => { try { if (call.on && Date.now() - call.frame > 2500) await microphone(); } catch (e) { /* tried again shortly */ } if (!call.on && call.stream) call.stream.getTracks().forEach(t => t.stop()); setTimeout(() => { call.fixing = false; }, 1500); }, 700);
   }
-  const thinking = !busy && !call.talked && call.sent && now - call.sent < 25000;
-  $("call").className = rest && !busy || dead ? "rest" : busy && !call.talked ? "speaking" : hot ? "hot" : thinking ? "thinking" : ""; show("skip", busy);
-  if (prefs.hold && !call.holding) $("call").className = dead ? "rest" : busy ? "speaking" : thinking ? "thinking" : "rest";
-  $("callState").textContent = prefs.hold ? (!inside ? "Reconnecting" : call.holding ? "Listening" : busy ? "Speaking" : dead ? "Turning the microphone back on" : thinking ? (now - call.sent > 9000 ? "Still thinking" : "Thinking") : "Hold to talk") : !inside ? "Reconnecting" : call.muted ? "Muted" : busy && !call.talked ? "Speaking" : dead ? "Turning the microphone back on" : hot ? "Hearing you" : call.talked ? "Take your time" : thinking ? (now - call.sent > 9000 ? "Still thinking" : "Thinking") : "Listening";
+  const thinking = !busy && !call.talked && call.sent && now - call.sent < 25000, job = !$("stop").disabled;
+  const waits = thinking && now - call.sent < 9000 ? "Thinking" : job ? "Working" : thinking ? "Still thinking" : "";
+  $("call").className = rest && !busy || dead ? "rest" : busy && !call.talked ? "speaking" : hot ? "hot" : waits ? "thinking" : ""; show("skip", busy);
+  if (prefs.hold && !call.holding) $("call").className = dead ? "rest" : busy ? "speaking" : waits ? "thinking" : "rest";
+  $("callState").textContent = prefs.hold ? (!inside ? "Reconnecting" : call.holding ? "Listening" : busy ? "Speaking" : dead ? "Turning the microphone back on" : waits || "Hold to talk") : !inside ? "Reconnecting" : call.muted ? "Muted" : busy && !call.talked ? "Speaking" : dead ? "Turning the microphone back on" : hot ? "Hearing you" : call.talked ? "Take your time" : waits || "Listening";
   if (now - call.used > 120000 && !busy && $("stop").disabled) hang();
 }
 function hang() { if (!call.on) return; release(false); call.on = false; call.mine = 0; if (call.talked && pc.quick) link.note({ t: "hear", on: false }, true); clearInterval(call.timer); if (call.node) { call.node.onaudioprocess = null; call.node.disconnect(); } call.stream.getTracks().forEach(t => t.stop()); call.node = call.stream = null; quiet(); call.bits = []; show("call", false); $("talk").disabled = false; }
@@ -653,7 +659,7 @@ async function fromPc() {
 }
 
 // ---- buttons
-function working(on) { $("stop").textContent = "Stop the job"; $("stop").disabled = !on; if (!on) show("stuck", false); }
+function working(on) { $("stop").textContent = "Stop the job"; $("stop").disabled = !on; if (!on) show("stuck", false); else typedAt = 0; doing(); }
 const redo = () => { link.note({ t: "restart" }); show("stuck", false); $("options").close(); };
 addEventListener("DOMContentLoaded", async () => {
   for (let i = 0; i < 5; i++) { const b = document.createElement("button"); b.type = "button"; b.className = "c" + i; b.setAttribute("aria-label", ["Clay", "Green", "Blue", "Violet", "Gold"][i]); b.onclick = () => { prefs.colour = i; save(); }; $("colours").append(b); }

@@ -146,7 +146,7 @@ def drive():
         good_plan = json.dumps({"action": {"tool": G + "send_message", "args": {"to": "sam.lee@x.example", "body": "I'm running late"}, "goes_to": ["sam.lee@x.example"], "will": "Email Sam that you are running late"}})
         world["plan"] = good_plan
         keep(); say("email Sam that I'm running late"); check("send: asks first, showing it all", wait(lambda: box.chat_waiting == "confirm", 8) and "To: sam.lee@x.example" in box.chat_run["confirm"][0] and "Body: I'm running late" in box.chat_run["confirm"][0], (texts()[-2:], box.chat_waiting))
-        check("the question is said", wait(lambda: any(s.endswith("Okay?") for s in spoken), 4), spoken[-2:]); check("nothing sent before the yes", not world["sent"])
+        check("the question is said", wait(lambda: any(s.endswith("Shall I?") for s in spoken), 4), spoken[-2:]); check("nothing sent before the yes", not world["sent"])
         say("no"); check("a no: nothing is sent", wait(lambda: has("Nothing was done"), 5) and not world["sent"] and box.chat_waiting is None and ns["APPS"]["pending"] is None, (texts()[-2:], box.chat_waiting))
         keep(); say("email Sam that I'm running late"); wait(lambda: box.chat_waiting == "confirm", 8); say("yes"); check("a yes by voice sends exactly that", wait(lambda: has("Sent."), 8) and world["sent"] == [(G + "send_message", {"to": "sam.lee@x.example", "body": "I'm running late"})], (world["sent"], texts()[-2:]))
         check("doing run: that one tool only", world["runs"][-1][1] == [G + "send_message"] and G + "search_threads" in world["runs"][-1][2][world["runs"][-1][2].index("--disallowedTools") + 1], world["runs"][-1][1:])

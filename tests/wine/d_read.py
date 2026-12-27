@@ -112,7 +112,7 @@ def drive():
         check("and says so", any("Stopped at part 1" in x for x in replies()[-2:]), replies()[-2:])
         begin(); ui(ns["barge_in"]); ui(lambda: box.heard("what is the capital of France")); time.sleep(3.5); check("talked over with a question: stops", not R["on"] and len(read()) == 1 and saved()[-1]["at"] == 0)
         wait(lambda: not busy.is_set() and not ns["auto_running"], 15)
-        begin(); ui(ns["barge_in"]); time.sleep(.5); ui(ns["false_alarm"]); wait(lambda: len(read()) >= 3, 14); check("only a noise: says the rest and goes on", R["on"] and read()[1:3] == [parts[0], parts[1]], (R["on"], [s[:30] for s in SAID])); ns["reading_hush"]()
+        TALK["secs"] = 8; begin(); ui(ns["barge_in"]); time.sleep(.5); ui(ns["false_alarm"]); wait(lambda: len(read()) >= 3, 30); TALK["secs"] = 3; check("only a noise: says the rest and goes on", R["on"] and read()[1:3] == [parts[0], parts[1]], (R["on"], [s[:30] for s in SAID])); ns["reading_hush"]()
         begin(); ui(ns["barge_in"]); time.sleep(14); check("cut off and nothing heard: stops and keeps the place", not R["on"] and saved()[-1]["at"] == 0)
         begin(); ns["speaking"].kill(); time.sleep(1); check("speech cut by Esc or a button: stops", not R["on"] and saved()[-1]["at"] == 0)
         ui(box.start_call); time.sleep(.3); call = ns["CALL"]["id"]

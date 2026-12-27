@@ -4,7 +4,7 @@ import ast, re, sys
 src = open(os.environ.get("APP") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "screen_answer.pyw"), encoding="utf-8").read()
 ns = {"re": re}
 want = {"BOARD_LEAD", "BOARD_NOT_THINGS", "board_start_words", "board_follow_words", "BOARD_CHATTER", "board_is_thing", "DOING",
-        "SIDE_WORDS", "BESIDE_WORDS", "side_words", "call_control", "NEW_CHAT", "POWER_SAID", "power_words", "_PC"}
+        "SIDE_WORDS", "BESIDE_WORDS", "side_words", "call_control", "nameless", "WAKE_SAID", "WAKE_LOOSE", "ASKS", "NEW_CHAT", "POWER_SAID", "power_words", "_PC"}
 for node in ast.parse(src).body:
     name = node.name if isinstance(node, ast.FunctionDef) else node.targets[0].id if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) else ""
     if name in want:
