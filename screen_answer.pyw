@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageTk
 
-APP_VERSION = "5.61"  # raise this with every published change
+APP_VERSION = "5.62"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -3143,28 +3143,68 @@ def said_once(text):
     return re.sub(r"(?i)\b((?:[\w'\u2019-]+[\s,.!?]+){0,5}?[\w'\u2019-]+)(?:[\s,.!?]+\1\b){5,}", r"\1", text)
 
 
-def ear_ask(sound, big=False, wait=60, **settings):
-    """The words in this WAV data, from the loaded speech program (big: the one with the bigger model)."""
+def quiet_first(sound):
+    """This WAV data with a third of a second of quiet in front. (Only for asking again: it cures a clip that makes the speech
+    program repeat itself, mostly one whose first sound was cut off, but on 420 ordinary ones it cost words.)"""
+    with wave.open(io.BytesIO(sound), "rb") as old:
+        kind, frames = old.getparams(), old.readframes(old.getnframes())
+    packed = io.BytesIO()
+    with wave.open(packed, "wb") as new:
+        new.setnchannels(kind.nchannels)
+        new.setsampwidth(kind.sampwidth)
+        new.setframerate(kind.framerate)
+        new.writeframes(bytes(kind.framerate * 3 // 10 * kind.nchannels * kind.sampwidth) + frames)
+    return packed.getvalue()
+
+
+def ear_stuck(box, address):
+    """The speech program has been at one short clip for far too long, and hears nothing else meanwhile: a new one is started."""
+    with box["lock"]:
+        if box["proc"] and box["address"] == address:  # (else that was done already)
+            box["proc"].kill()
+            box["proc"] = None
+
+
+def ear_ask(sound, big=False, wait=60, again=False, **settings):
+    """The words in this WAV data, from the loaded speech program (big: the one with the bigger model). again: it got stuck
+    on this once already."""
     REPORTER["mic"] = True  # from here on, problem reports carry no error messages
     mark = "ace" + os.urandom(12).hex()
     # temperature_inc 0: its own cure for a loop is to try up to six times over, which held up all talking for 20
-    # seconds and more. It gets one try, and a loop is asked about again below, without the hint that led it there.
+    # seconds and more. It gets one try, and is asked again below with some quiet in front. (Of 14 clips it looped on, 6 did so
+    # again when only the hint was left out, and 2 this way.)
     quick = not big and settings.get("audio_ctx") == NAME_LOOK
     settings = {"response_format": "text", "temperature": "0.0", "temperature_inc": "0.0", **settings}
     body = b"".join(f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
                     for name, value in settings.items())
     body += (f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
              "Content-Type: audio/wav\r\n\r\n").encode() + sound + f"\r\n--{mark}--\r\n".encode()
-    request = urllib.request.Request(ear_ready("name" if quick else big), body, {"Content-Type": f"multipart/form-data; boundary={mark}"})
-    # (no proxy: this never leaves the PC)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=wait) as reply:
-        words = " ".join(reply.read().decode("utf-8", "replace").split())
+    box, address = name_box if quick else big_box if big else ear_box, ear_ready("name" if quick else big)
+    request = urllib.request.Request(address, body, {"Content-Type": f"multipart/form-data; boundary={mark}"})
+    # A word or two takes about as long each time. Now and then it repeats itself on one until it runs out of room, which
+    # took up to fifteen seconds in which nothing else was heard. So it gets three times as long as usual, and no more.
+    # (Unless it has to wait for its turn behind another one.)
+    usual, short, alone = sorted(box.get("took", ())), len(sound) < 128000, not box.get("asking")
+    limit = min(wait, max(2.5, 3 * usual[len(usual) // 2])) if short and alone and not big and not again and len(usual) > 3 else wait
+    began, box["asking"] = time.time(), box.get("asking", 0) + 1
+    try:
+        # (no proxy: this never leaves the PC)
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=limit) as reply:
+            words = " ".join(reply.read().decode("utf-8", "replace").split())
+    except OSError as problem:
+        if limit == wait or not isinstance(getattr(problem, "reason", problem), TimeoutError):
+            raise
+        report("voice", "speech model", "The speech model took far too long for a word or two")  # (never the words)
+        ear_stuck(box, address)
+        return ear_ask(quiet_first(sound), big, 12, True, **settings)
+    finally:
+        box["asking"] -= 1
+    if short and alone:
+        box.setdefault("took", collections.deque(maxlen=9)).append(time.time() - began)
     if quick or said_once(words) == words:  # (a garbled quick look gets no second try: name_near leaves that to the full one)
         return words
     report("voice", "speech model", "The speech model got stuck repeating a word")  # (never the words)
-    if settings.pop("prompt", None):
-        return ear_ask(sound, big, wait, **{**settings, "temperature": "0.2"})
-    return said_once(words)
+    return said_once(words) if again else ear_ask(quiet_first(sound), big, wait, True, **settings)
 
 
 def big_ear_warm():
@@ -6336,9 +6376,10 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.61: a photo you send from your phone pops up in the chat on your PC, and a click opens it in full. If the phone "
-             "loses the PC while you take it, the photo waits and goes by itself. New since yesterday too: say \"Ace\" and keep "
-             "talking, no pause needed, and it starts answering out loud as soon as the first words are there.")
+WHATS_NEW = ("New in 5.62: in a call Ace makes out your words during your first short pause and starts on the answer right "
+             "then, so it talks back sooner. If you carry on, it drops that and waits. Your words show in the call window while "
+             "you talk. While Windows is locked Ace no longer listens, so nobody else can use it; \"Answers while locked\" in "
+             "Settings, Voice changes that.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
