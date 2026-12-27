@@ -115,7 +115,8 @@ def drive():
             ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
         expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
-                       "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar"})
+                       "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
+                       "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think"})
         ns["app_go"] = lambda *a, **k: None  # (no real calendar here)
         phrases, began = [], time.time()
         for group, fits, phrase in ns["SAYINGS"]:

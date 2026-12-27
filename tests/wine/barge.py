@@ -1,5 +1,5 @@
 import os, time, threading, wave, array, subprocess, ctypes as real_ctypes, re
-src = open(r"Z:\home\user\sayace\screen_answer.pyw", encoding="utf-8").read()
+src = open(os.environ.get("APP", r"Z:\home\user\sayace\screen_answer.pyw"), encoding="utf-8").read()
 ns = {"__name__": "sa"}
 exec(compile(src, "screen_answer", "exec"), ns)
 ns["VOICE_FILE"].unlink(missing_ok=True)
@@ -82,7 +82,12 @@ def eo(level, floor):
 ns["over_echo"] = eo
 real_mine = ns["wav_mine"]; real_near = ns["ear_ask"]
 def wrap_mine(path, **how): d = len(ns["wav_sound"](path)) / 32000; r = real_mine(path, **how); print("      piece %.1fs mine %s usual %s" % (d, r, EAR["voice"]), flush=True); return r
-def near(*a, **k): r = real_near(*a, **k); print("      heard %r" % r[:90], flush=True); return r
+hearing = {"now": 0, "last": 0.0}
+def near(*a, **k):
+    hearing["now"] += 1
+    try: r = real_near(*a, **k)
+    finally: hearing["now"] -= 1; hearing["last"] = time.time()
+    print("      heard %r" % r[:90], flush=True); return r
 ns["wav_mine"] = wrap_mine; ns["ear_ask"] = near
 def drive():
     try:
@@ -103,7 +108,7 @@ def drive():
             ns["speak"](LONG); time.sleep(2.5); wait(lambda: ns["echo_now"]() > .02, 5); time.sleep(.6); t = time.time(); n = stop["n"]; end = mic.play(lines["Wait, what about tomorrow?"]); wait(lambda: stop["n"] > n, 4); print("   stopped after %.2fs" % (time.time() - t), flush=True)
             check("it stops when talked over", stop["n"] > n and time.time() - t < .8); wait(lambda: got, 9); check("and hears what was said, whole", len(got) == 1 and "tomorrow" in got[0].lower() and "about" in got[0].lower(), got); check("answered soon", at and at[0] - end < 3.5, at and at[0] - end)
             # 3. "stop" said over it
-            got.clear(); time.sleep(.5); ns["speak"](LONG); time.sleep(3); n = stop["n"]; mic.play(lines["Stop."]); check("one word is enough", wait(lambda: stop["n"] > n, 3)); time.sleep(3)
+            got.clear(); time.sleep(.5); ns["speak"](LONG); time.sleep(3); n = stop["n"]; mic.play(lines["Stop."]); check("one word is enough", wait(lambda: stop["n"] > n, 3)); time.sleep(3); wait(lambda: not hearing["now"] and time.time() - hearing["last"] > 1.5, 12)  # (the word itself is dealt with first)
             # 4. headphones: no echo at all
             got.clear(); ROOM["echo"] = 0.0; ns["speak"](LONG); time.sleep(2.5); n = stop["n"]; mic.play(lines["Can you open the calculator?"]); check("with headphones too", wait(lambda: stop["n"] > n, 2) and wait(lambda: got, 9) and "calculator" in got[0].lower(), got); ROOM["echo"] = 0.3
         if os.environ.get("PART") == "1": [print("%d/%d END" % (sum(ok), len(ok)), flush=True), os._exit(0)]

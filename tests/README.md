@@ -60,3 +60,10 @@ A GEMINI_API_KEY is only needed for the few parts that ask a real model. Keep it
 
 `tests/phone/link/late.py 0.2` puts a delay on one of the PC's five sockets (needs only node and Python, no Wine). The phone has
 to get in all the same, and with five dials.
+
+`board/` tests "look it up", the camera look and brainstorming. `unit_board.py`, `words.py`, `fit.py` and `layout.py` need only
+Python, Pillow and the Inter fonts. The `s_*.py` files are drivers for `wine/`; pages, camera and Claude are stand-ins
+(`s_fake_claude.py` must lie next to them), nothing is fetched from the internet. They write small files next to themselves, so
+give each group its own copy of the folder. `s_board5.py` needs a screen of 1920 by 1080.
+
+    cd tests/board && for t in unit_board words fit layout; do python3 $t.py | grep -c PASS; done
