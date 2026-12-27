@@ -67,12 +67,23 @@ check("a price from a review says where it is from", "- Best Buy: $499 (from tom
 
 # pictures
 def shade(n):
-    image = Image.new("RGB", (400, 300), (20 + n * 22, 40, 60)); ImageDraw.Draw(image).rectangle((20 + n * 30, 50, 120 + n * 30, 200), fill="#ffffff"); return image
+    pick = random.Random(n); image = Image.new("RGB", (640, 360), (20 + n * 18, 40, 60)); pen = ImageDraw.Draw(image)
+    for _ in range(26):
+        x, y = pick.randrange(-40, 600), pick.randrange(-40, 330)
+        pen.ellipse((x, y, x + pick.randrange(30, 170), y + pick.randrange(30, 130)), fill=tuple(pick.randrange(256) for _ in range(3)))
+    return image
 run = new("look", "Thing")
 for n in range(4): ns["board_hero"](run, shade(n), f"https://p{n}.test/")
 check("first in the middle, every second one on a card", run["hero"] is run["pictures"][0][0] and [k for k in run["cards"]] == ["photo0", "photo1"], list(run["cards"]))
 ns["board_hero"](run, shade(1).resize((800, 600)), "https://again.test/")
 check("the same picture in another size is not shown twice", len(run["pictures"]) == 4)
+for cut, how in (((140, 0, 500, 360), "square"), ((80, 0, 560, 360), "4:3"), ((0, 60, 640, 330), "wider")):
+    ns["board_hero"](run, shade(2).crop(cut), f"https://{how[0]}.test/")
+    check(f"nor when it is cut another way ({how})", len(run["pictures"]) == 4)
+check("two different pictures are told apart", not any(ns["board_alike"](shade(a), shade(b)) for a in range(6) for b in range(a)))
+check("plain ones do no harm", ns["board_alike"](Image.new("RGB", (300, 200), "#fff"), Image.new("RGB", (900, 90), "#fff")) and not ns["board_alike"](Image.new("RGB", (300, 200), "#fff"), shade(1)) and ns["board_part_in"](shade(1), Image.new("RGB", (900, 20), "#fff")) > 0.6)
+began = time.time(); ns["board_alike"](shade(1).resize((900, 506)), shade(2).resize((900, 506)))
+check("comparing two takes no time to speak of", time.time() - began < 0.6, time.time() - began)
 for n in range(4, 12): ns["board_hero"](run, shade(n), f"https://p{n}.test/")
 check("no more than nine", len(run["pictures"]) == 9 == ns["BOARD_PICTURES"], len(run["pictures"]))
 seen = []
@@ -100,6 +111,36 @@ deep = b'<script type="application/ld+json">' + b'{"@graph":[' * 3000 + b'</scri
 check("a page made to be deep does no harm", ns["board_page_images"](deep, "https://x.test/") == [])
 began = time.time(); ns["board_page_images"](b'<script type="application/ld+json">' * 40000, "https://x.test/")
 check("nor one with thousands of open tags", time.time() - began < 3, time.time() - began)
+
+# who gives the price, and what is said about not finding one
+run = new("look", "the Steam Deck", buy=True)
+take = lambda data: ns["board_take"](run, data, lambda name: None)
+take({"say": "I could not confirm today's price, so check the Steam store directly.", "about": "note"})
+take({"card": "note", "title": "Good to know", "text": "The prices I found are from late 2025 sales, not today. Check the Steam store for the live price."})
+check("no price yet: nothing is said about that while it still looks", run["say"] == [] and not run["cards"] and len(run["held"]) == 2, (run["say"], run["cards"]))
+take({"card": "price", "items": [{"shop": "Tom's Hardware", "version": "512GB OLED", "price": "$789", "url": "https://www.tomshardware.com/a"}, {"shop": "The Verge", "price": "$949", "url": "https://www.theverge.com/b"}, {"shop": "Best Buy", "price": "$799", "url": "https://www.bestbuy.com/c"}]})
+rows = run["cards"]["price"]["rows"]
+check("a review site is not shown as the shop", [r["name"] for r in rows] == ["512GB OLED", "the Steam Deck", "Best Buy"] and rows[0]["detail"] == "from tomshardware.com" and not rows[2].get("via"), rows)
+got = ns["board_answer"](run, "price")[0]
+check("and is named as who says so", got == "$789 for the 512GB OLED, says Tom's Hardware. $949 for the Steam Deck, says The Verge. $799 at Best Buy.", got)
+check("in the chat too", "- 512GB OLED: $789 (from tomshardware.com)" in ns["board_reply"](run) and "- Best Buy: $799\n" in ns["board_reply"](run), ns["board_reply"](run))
+ns["board_let_out"](run)
+check("a price came: what was kept back is dropped, and the price is said if it was not", run["say"] == [("$789 for the 512GB OLED, says Tom's Hardware.", "price")] and "note" not in run["cards"] and run["held"] == [], run["say"])
+ns["board_let_out"](run); check("once", len(run["say"]) == 1)
+run["say"] = []; take({"say": "It is $949 at The Verge right now.", "about": "price"})
+check("a review site is not said as the shop either", run["say"] == [("$949 for the Steam Deck, says The Verge.", "price")], run["say"])
+two = new("look", "Steam Deck", buy=True); card(two, {"card": "price", "items": [{"shop": "Tom's Hardware", "version": v, "price": c, "url": "https://www.tomshardware.com/a"} for v, c in (("512GB OLED", "$789"), ("1TB OLED", "$949"))]})
+ns["board_take"](two, {"say": "The 1TB one is $949 at Tom's Hardware.", "about": "price"}, lambda name: None)
+check("of two prices from one page the one that was meant is said", two["say"] == [("$949 for the 1TB OLED, says Tom's Hardware.", "price")], two["say"])
+run["say"] = []; take({"say": "It is $799 at Best Buy.", "about": "price"}); check("a real shop is", run["say"] == [("It is $799 at Best Buy.", "price")], run["say"]); run["say"] = []
+take({"say": "I couldn't find a price for it.", "about": ""}); check("also when it is said afterwards", run["say"] == [])
+take({"card": "facts", "items": [["Latest price", "late 2025 sale"], ["Screen", "7.4 inch OLED"], ["Battery", "50 Wh"]]})
+check("a price is no fact without its page", [r[0] for r in run["cards"]["facts"]["rows"]] == ["Screen", "Battery"])
+run = new("look", "Thing", buy=True)
+take({"say": "I couldn't find a current price for it.", "about": ""}); take({"card": "note", "text": "I could not confirm a price."}); ns["board_let_out"](run)
+check("no price at the end: then it is said", len(run["say"]) == 1 and "note" in run["cards"], (run["say"], run["cards"]))
+for line in ("Prices went up in May.", "It is $25 at Target.", "People find the price fair.", "I can't believe how light it is.", "It comes in three sizes."):
+    if ns["BOARD_HEDGE"].search(line): check("plain lines are left alone", False, line)
 
 # the rows
 run = new("look", "Thing", buy=True)

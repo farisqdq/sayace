@@ -185,7 +185,7 @@ def drive():
         fresh(); typed("look up the Steam Deck"); check("a board", wait(done, 30) and B["win"] is not None)
         run = B["run"]
         for n, colour in enumerate(("#803030", "#308030", "#303080", "#808030")):
-            image = Image.new("RGB", (600, 400), colour); ImageDraw.Draw(image).rectangle((50 + n * 90, 60, 200 + n * 90, 300), fill="#ffffff"); ns["board_hero"](run, image, "https://extra%d.test/" % n)
+            image = Image.new("RGB", (600, 400), colour); pen, pick = ImageDraw.Draw(image), __import__("random").Random(n); [pen.ellipse((x, y, x + pick.randrange(40, 160), y + pick.randrange(40, 130)), fill=tuple(pick.randrange(256) for _ in range(3))) for x, y in ((pick.randrange(-30, 560), pick.randrange(-30, 370)) for _ in range(24))]; ns["board_hero"](run, image, "https://extra%d.test/" % n)
         B["win"].motion = True; time.sleep(1.2)
         print("   pictures", len(run["pictures"]), "cards", [k for k in run["cards"] if k.startswith("photo")], flush=True)
         seen, shown, end = set(), set(), time.time() + 7

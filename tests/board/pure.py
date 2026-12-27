@@ -1,7 +1,7 @@
 # Loads the board's block out of ace.pyw into plain python, to check the layout and the drawing without Wine.
 import ast, io, json, os, queue, random, re, socket, sys, threading, time, types, html, base64, subprocess, urllib.request, urllib.parse, collections
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 src = open(os.environ.get("APP") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "screen_answer.pyw"), encoding="utf-8").read()
 ns = {k: v for k, v in globals().items() if not k.startswith("__") and k not in ("src", "ns")}
 body = ast.parse(src).body
