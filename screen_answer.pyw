@@ -273,6 +273,7 @@ options = {
     "calls": True,             # saying the name (or the Talk hotkey) starts a voice call that stays open
     "pause": 2.5,              # seconds of quiet after the user speaks before it counts as finished
     "awake": True,             # keep the PC from going to sleep during a job or while a phone is connected
+    "locked_voice": False,     # the name and calls also work while Windows is locked, for anyone in the room
     "my_voice": True,          # listen only to the voice of the person who called it
     "job_ears": True,          # during a job asked for aloud, keep listening for corrections and "stop"
     "countdown": 4,            # seconds a risky step waits, with Cancel on show, when asking is off (0: no wait)
@@ -2418,6 +2419,33 @@ def quiet_now():
     return time.time() < options["quiet_until"]
 
 
+LOCKED = {"at": 0.0, "now": False}
+
+
+def pc_locked():
+    """Is Windows showing its lock screen? Asked of Windows at most twice a second; when it cannot be told, no."""
+    if time.time() - LOCKED["at"] > 0.5:
+        now = False
+        try:
+            wts, told, size = ctypes.WinDLL("wtsapi32"), ctypes.c_void_p(), wintypes.DWORD()
+            wts.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+            if wts.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(told), ctypes.byref(size)) and told.value:
+                # WTSINFOEX: the level (1), and from byte 8 on the session, its state and its flags, of which 0 is locked
+                level, _session, _state, flags = struct.unpack("<I4xIIi", ctypes.string_at(told.value, 20))
+                now = size.value >= 20 and level == 1 and flags == 0
+                wts.WTSFreeMemory(told)
+        except Exception:
+            pass
+        LOCKED.update(at=time.time(), now=now)
+    return LOCKED["now"]
+
+
+def locked_out():
+    """Windows is locked and the user has not said that Ace may be talked to then: it does not listen."""
+    return not options["locked_voice"] and pc_locked()
+
+
 SPOKE = {"at": 0.0}  # when Ace last began to say something
 
 
@@ -2965,7 +2993,7 @@ def word_command(words, said=""):
 
 # The speech program stays loaded, once, and is asked over a private address on this PC. Starting it anew for
 # each thing heard (up to 5.46) read 148 MB from the drive and ran every core flat out, all day long with the
-# wake word on. It runs on two threads below the priority of everything else, and closes with Ace.
+# wake word on. It runs below the priority of everything else, and closes with Ace.
 ear_box = {"proc": None, "address": "", "lock": threading.Lock(), "used": 0.0, "failed": 0.0}
 # The next size up of the same speech model. It gets about a third fewer words wrong on speech from across a room,
 # and takes about four times as long, so by default it is only asked when the small one is unsure of what it heard.
@@ -3052,7 +3080,8 @@ def ear_ready(big=False):
         proc = subprocess.Popen([str(SPEECH_DIR / "whisper" / "whisper-server.exe"), "-m",
                                  str(SPEECH_DIR / (BIG_EAR[3] if box is big_box else "ggml-base.en.bin")),
                                  "--host", "127.0.0.1", "--port", str(port), "-t",
-                                 str(max(2, min(4, (os.cpu_count() or 4) // 2)) if box is big_box else 2), "-nt", "--request-path", secret],
+                                 # (only the one for the name runs all day; the others hear what is said to Ace, and that should be quick)
+                                 str(2 if box is name_box else max(2, min(4, (os.cpu_count() or 4) // 2))), "-nt", "--request-path", secret],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=GENTLE)
         close_with_ace(proc)
@@ -4017,9 +4046,41 @@ class EarlyLook:
 
     def __init__(self, send):
         self.send, self.at, self.tries = send, 0.9, 0
+        self.heard_to, self.upto, self.looking, self.pauses, self.words = 0.0, None, False, 0, ""
+
+    def pause(self, mic, began, last, now):
+        """In a call: at a short pause the words so far are made out already, while the recording goes on. When that was all
+        of it, they are there the moment it ends, and so is the beginning of the answer (see Ahead)."""
+        if (now - last > 0.28 and 0.5 < now - began < 20 and self.upto != last and not self.looking and self.pauses < 4
+                and hasattr(mic, "since") and not CALL["muted"] and not EAR["barge"] and speech_ready() and options["ears"] == "auto"):
+            self.upto, self.looking, self.pauses = last, True, self.pauses + 1
+            self.words, self.sound = "", mic.since(began - 0.3)
+            self.send(self)
+
+    def make_out(self, before, call):
+        """In ear_mind: the words up to this pause. before: what they said before this recording and is not answered yet."""
+        try:
+            held = loud_part(self.sound)
+            peak = max(map(abs, memoryview(held[:len(held) // 2 * 2]).cast("h")[::64]), default=0)
+            if len(only_mine(self.sound, opening=EAR["keyed"], soft=softer(peak))) < len(held) - 3200:
+                return  # somebody else, all of it or in part: left to the end of the recording, where that is sorted out
+            words = phone_words(self.sound)
+            if self.upto != self.heard_to:
+                return  # they have gone on meanwhile
+            self.words, plain = words, tidy_said(words)
+            if plain and re.search(r"[.!?]\W*$", plain) and not breaks_off(plain):
+                request = wake_heard(plain)
+                events.put(("call_ahead", (call, " ".join([*before, with_end(request, plain) if request else plain]))))
+        except Exception:
+            log_error("the words at a pause")
+        finally:
+            self.looking = False
 
     def offer(self, mic, began, last, now):
         """Called for each moment of a recording: hands over the sound so far when it is time for a look."""
+        self.heard_to = last
+        if CALL["on"]:
+            return self.pause(mic, began, last, now)
         if self.at is None or not hasattr(mic, "since") or not (
                 now - began >= self.at or now - last > 0.25 and now - began > 0.45 and not self.tries) or not self.worth_it():
             return  # (asked each time: a recording that began while the last call was closing counts too)
@@ -4044,6 +4105,11 @@ class EarlyLook:
     def worth_it(cls):
         return options["calls"] and not CALL["on"] and speech_ready() and not (
             len(cls.vain) == cls.vain.maxlen and time.time() - cls.vain[0] < 120)
+
+
+def tidy_said(words):
+    """What was made out, without the sounds in brackets."""
+    return " ".join(re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", words or "").split())
 
 
 HISS = 60  # of 32767: a microphone that takes the noise away sends nothing at all in between, and then a hiss is not speech
@@ -4346,7 +4412,7 @@ def with_end(request, said):
 # into words while the first is already listening again, so nothing said in between is lost.
 CALL = {"on": False, "muted": False, "voice": True, "id": 0, "began": 0.0, "active": 0.0, "parts": "", "turns": 0}
 EAR = {"louds": collections.deque(maxlen=120), "floor": None, "level": 0.0, "loud_at": 0.0, "running": False, "owed": False, "first": None,
-       "voice": None, "peak": 0, "other_at": 0.0, "top": 0, "ever": 0, "keyed": False, "turned": []}  # what the microphone thread knows
+       "voice": None, "peak": 0, "other_at": 0.0, "top": 0, "ever": 0, "keyed": False, "turned": [], "looks": {}, "barge": False}  # what the microphone thread knows
 # (top: the loudest reading since the call opened; keyed: it was opened with the hotkey, and they have not said anything yet)
 CALL_IDLE = 30.0  # seconds of nobody saying anything after which a call ends by itself
 CALL_NOISE = {"you", "thank you", "thanks for watching", "thank you for watching", "thank you very much"}
@@ -4407,12 +4473,16 @@ def wake_loop(stop, call_only=False):
     def hush():
         # in a call it goes on listening while Ace talks, so that the user can talk over it
         return over() or mic_busy.is_set() or (ace_talking() and (not CALL["on"] or CALL["muted"])) or (
-            not CALL["on"] and (quiet_now() or JOB_EARS["on"]))
+            not CALL["on"] and (quiet_now() or JOB_EARS["on"])) or locked_out()
     threading.Thread(target=ear_mind, args=(pieces, over), daemon=True).start()
     try:
         while not over():
             if EAR.get("mic") and (hush() or time.time() - EAR["mic"].fresh > 2):
                 EAR.pop("mic").close()
+            if CALL["on"] and locked_out():
+                events.put(("call_locked", CALL["id"]))
+                time.sleep(0.5)
+                continue
             first, EAR["first"] = EAR["first"], None
             if first:  # what was said into the Talk key's own recording, which opened the call
                 EAR["owed"] = True
@@ -4422,10 +4492,12 @@ def wake_loop(stop, call_only=False):
                 continue
             number += 1
             try:
+                look = EarlyLook(lambda look: pieces.put((look, CALL["id"], 0, False, 0)))
                 path = record_voice(limit=40, patience=30, need_speech=True, name=f"sa_ear{number % 6}", stopped=hush,
-                                    pause=0.7, ear=EAR, look=EarlyLook(lambda look: pieces.put((look, CALL["id"], 0, False, 0))))
+                                    pause=0.7, ear=EAR, look=look)
                 failures, wake["problem"] = 0, ""
                 if path:
+                    EAR["looks"][path.name] = look
                     EAR["owed"] = EAR["owed"] or EAR["peak"] >= 0.3 * (EAR["voice"] or 0)
                     pieces.put((path, CALL["id"], EAR["loud_at"], EAR["barge"], EAR["peak"]))
             except Exception as error:
@@ -4478,6 +4550,11 @@ def ear_mind(pieces, over):
             path = None
             EAR["owed"] = False
         if isinstance(path, EarlyLook):
+            if CALL["on"]:
+                if call == CALL["id"] and path.looking and pieces.empty():
+                    path.make_out(parts, call)
+                path.looking = False
+                continue
             try:
                 if not CALL["on"] and call == CALL["id"] and path.judge() and not CALL["on"] and not quiet_now():
                     name_open(sure=True)
@@ -4509,6 +4586,9 @@ def ear_mind(pieces, over):
                 opener = not CALL["on"] or path.name == "voice.wav" or EAR["keyed"] or woke is not None  # (keyed: said into the Talk key)
                 # Whoever says the name is listened to. (Up to 5.58 it had to sound like the voice remembered, which a cold,
                 # another microphone or a voice learned wrong was enough to fail, and then nothing happened at all.)
+                look = EAR["looks"].pop(path.name, None)
+                early = look.words if look and look.words and look.upto == look.heard_to else ""  # (nothing was said since)
+                whole = len(loud_part(wav_sound(path))) if early else 0
                 if not opener and not wav_mine(path, soft=softer(peak)) and not turned_away(peak):
                     noise, EAR["other_at"] = loud, time.time()  # a noise, the TV, or somebody else
                     if barged:
@@ -4517,6 +4597,8 @@ def ear_mind(pieces, over):
                 began = time.time()
                 if quick and wake_heard(quick) == "" and wav_seconds(path) < 2.9:
                     said = quick  # only the name, and all of it was in the quick look: the call can open now
+                elif early and CALL["on"] and wav_seconds(path) >= whole / 32000 - 0.1:
+                    said = early  # made out at the pause already, and all of it was theirs
                 elif CALL["on"] and speech_ready() and options["ears"] == "auto":  # the quick way
                     with wave.open(str(path), "rb") as sound:
                         said = phone_words(sound.readframes(sound.getnframes()))
@@ -4528,7 +4610,7 @@ def ear_mind(pieces, over):
                 continue
             if call != CALL["id"]:
                 continue  # said before the user hung up: not to be acted on
-            said = " ".join(re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", said or "").split())
+            said = tidy_said(said)
             if barged and own_voice(said):
                 said = last_word(path) if CALL["on"] and speech_ready() and options["ears"] == "auto" else ""
                 if not said:
@@ -4607,7 +4689,8 @@ def ear_mind(pieces, over):
             quiet = time.time() - max(last, EAR["loud_at"] if EAR["loud_at"] > noise else 0.0)
             # A finished sentence is answered soon; should they go on after all, the two are put together. One
             # that breaks off is waited for.
-            if quiet >= (pause_now() + 0.5 if breaks_off(CALL["parts"]) else 1.1 + max(0.0, options["pause_add"]) / 2 if
+            asked = re.search(r"\w+\W+\w+\W+\w+\?\W*$", CALL["parts"])  # a whole question: that is soonest certain
+            if quiet >= (pause_now() + 0.5 if breaks_off(CALL["parts"]) else (0.9 if asked else 1.1) + max(0.0, options["pause_add"]) / 2 if
                          re.search(r"[.!?]\W*$", CALL["parts"]) else pause_now()):
                 CALL["active"] = time.time()
                 CALL["turns"] += 1
@@ -4626,6 +4709,81 @@ TALK_SYSTEM = (
     "anything recent, or doing something for them, or you are not sure, reply with the single word JOB.")
 
 
+class Ahead:
+    """An answer asked for at a pause, before it is certain that they are done. It is taken over when they were, from its
+    first words on, and thrown away unheard when they go on."""
+    now = None
+
+    def __init__(self, ask):
+        self.ask, self.began, self.off = ask, time.time(), False
+        self.pieces, self.report, self.news = [], None, threading.Condition()
+
+    @classmethod
+    def drop(cls):
+        one, cls.now = cls.now, None
+        if one:
+            one.off = True
+        return one
+
+    @classmethod
+    def begin(cls, ask):
+        """Worker thread."""
+        cls.drop()
+        one = cls.now = cls(ask)
+        threading.current_thread().unwanted = lambda: one.off
+        report = {}
+        try:
+            report = talk_model(ask, one.piece) or {}
+        except Exception:
+            log_error("the answer ahead of time")
+        with one.news:
+            one.report = report
+            one.news.notify_all()
+
+    def piece(self, text):
+        with self.news:
+            self.pieces.append(text)
+            self.news.notify_all()
+
+    def follow(self, on_text):
+        """Hand over what is written already, then the rest as it comes. Returns the report, as ClaudeWarm.ask does."""
+        at, end = 0, time.time() + 30
+        while time.time() < end:
+            with self.news:
+                self.news.wait_for(lambda: len(self.pieces) > at or self.report is not None, 0.5)
+                fresh, report = self.pieces[at:], self.report
+            for text in fresh:
+                on_text(text)
+            at += len(fresh)
+            if report is not None:
+                return report
+        self.off = True
+        return {}
+
+
+def talk_model(ask, on_text):
+    message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": ask}]}}
+    return claude_talk.ask(json.dumps(message) + "\n", "haiku", 30, on_text)
+
+
+def talk_ask(ask, on_text):
+    """The small model's answer to this: the one asked for at the pause when it is the same question, else a new one."""
+    ahead, Ahead.now = Ahead.now, None
+    if ahead and ahead.ask == ask and time.time() - ahead.began < 15:
+        report = ahead.follow(on_text) or {}
+        if ahead.pieces or report.get("result") and not report.get("is_error"):
+            return report
+    elif ahead:
+        ahead.off = True
+    return talk_model(ask, on_text)
+
+
+def talk_question(words, context):
+    """All that the small model is told with a question."""
+    return (role_words() + f"Date:{today_line()}\n{facts_text()}" + (f"The conversation so far:\n{context}\n" if context else "")
+            + f"The user says: {words}")
+
+
 def call_answer(words, context, call):
     """Worker thread: call_answer_now, which must always report back, or the call would wait for it for good."""
     slow_ask(call, words)
@@ -4641,8 +4799,7 @@ def call_answer_now(words, context, call):
     """Worker thread: in a call, a question that needs nothing from the screen is answered straight away by
     the small, cheap model; anything it cannot answer that way becomes an ordinary job. For the phone each
     sentence is said as soon as it is written."""
-    ask = (role_words() + f"Date:{today_line()}\n{facts_text()}" + (f"The conversation so far:\n{context}\n" if context else "")
-           + f"The user says: {words}")
+    ask = talk_question(words, context)
     answer, said, turn = "", {"text": "", "at": 0}, PHONE_VOICE["turn"]
     along = SayAlong(call) if call not in ("phone", "chat") else None
 
@@ -4661,8 +4818,7 @@ def call_answer_now(words, context, call):
                 phone_speak(end.group(), "part", turn)
     if provider != "gemini" and claude_warm_ok() and not options["local_model"]:
         try:
-            message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": ask}]}}
-            report = claude_talk.ask(json.dumps(message) + "\n", "haiku", 30, piece) or {}
+            report = talk_ask(ask, piece) or {}
             answer = "" if report.get("is_error") else str(report.get("result") or "").strip()
         except Exception:
             log_error("the quick answer")
@@ -4807,7 +4963,7 @@ wake = {"proc": None, "heard": "", "problem": "", "windows": ""}  # heard: the l
 def name_said():
     """The recogniser built into Windows heard the name. It is quick with "Ace", "hey Ace" and "yo Ace" said on their own,
     and it has its own way of telling speech from quiet, so it also hears it when the other listener does not."""
-    if not (CALL["on"] or mic_busy.is_set() or JOB_EARS["on"] or quiet_now() or ace_talking()):
+    if not (CALL["on"] or mic_busy.is_set() or JOB_EARS["on"] or quiet_now() or ace_talking() or locked_out()):
         name_open()
         events.put(("wake", None))
 
@@ -17713,6 +17869,7 @@ claude_hot = ClaudeWarm(1, ["--system-prompt", HOT_SYSTEM, "--effort", "low", "-
 # what is new has to be read each time. The same words as before, in about half the wait.
 claude_step = ClaudeWarm(2, ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"], TASK_PROMPT + CLAUDE_TASK_TAIL)
 claude_step.halt = claude_warm.halt
+claude_talk.halt = lambda: getattr(threading.current_thread(), "unwanted", lambda: False)()  # (see Ahead)
 HOT_TIMES = {}  # when each step of the last hotkey press happened
 
 
@@ -19311,6 +19468,8 @@ def claude_talk_ready():
     """Worker thread: someone is there to talk to, so the small Claude is started before the first question."""
     if provider != "gemini" and claude_warm_ok():
         claude_talk.used = time.time()
+        # A second one in a call, where the memory allows it: an answer asked for at a pause may turn out not to be wanted.
+        claude_talk.KEEP = 2 if CALL["on"] and memory_free() > 4 else 1
         claude_talk.refill("haiku")
 
 
@@ -20494,6 +20653,8 @@ def why_failed(problem, doing="do that", other=None, asked=False):
     code, win = getattr(problem, "errno", None), getattr(problem, "winerror", None)
     ai = "Gemini" if provider == "gemini" else "Claude"
     offline = trouble("I can't reach the internet.", "Check your Wi-Fi or cable, then try again.")
+    if re.search(r"screen grab|grab failed", low) and pc_locked():
+        return trouble("Your PC is locked, so I can't see the screen.", "Unlock it, then ask me again.")
     if code == 28 or win in (39, 112) or re.search(r"no space left|not enough (disk )?space|enospc|disk (is )?full", low):
         return trouble("Your drive is full.", "Free some space, then try again.")
     if isinstance(problem, PermissionError) or win in (32, 33) or re.search(r"used by another process|permissionerror|eacces", low):
@@ -22313,6 +22474,15 @@ class AnswerBox:
             self.call_queue.append(words)  # answered as soon as the one before it is done
             return
         self.heard(words)
+
+    def call_ahead(self, call, words):
+        """They have paused after a whole sentence. If it is a plain question, the answer is asked for already: see Ahead."""
+        if (call != CALL["id"] or not CALL["on"] or CALL["muted"] or auto_running or busy.is_set() or self.chat_waiting
+                or self.call_thinking or getattr(self, "dictating", False) or QUIZ["on"] or READBACK["words"] or len(words.split()) < 3
+                or call_control(words) or DOING.search(words) and not role_on() or provider == "gemini"
+                or options["local_model"] or not claude_talk.ready or not claude_warm_ok()):
+            return
+        threading.Thread(target=Ahead.begin, args=(talk_question(words, self.chat_context()),), daemon=True).start()
 
     def joined(self, call, words):
         """They went on after a pause, while what they had said so far was being answered: that answer is dropped,
@@ -24296,6 +24466,9 @@ class AnswerBox:
         row("Only listens to you", on(options["my_voice"]), only_me, shade(options["my_voice"]),
             hint="Ignores noise, the TV and other people. It goes by the voice that says its name or presses Talk, and "
                  "remembers yours after a few requests. Say \"learn my voice again\" to start over. Stays on this PC.")
+        row("Answers while locked", on(options["locked_voice"]), flip("locked_voice"), shade(options["locked_voice"]),
+            hint="Off: while Windows is locked it does not listen, so nobody else can use it. On: the name and calls work then "
+                 "too, for questions. What needs the screen waits until you unlock it. Your phone works either way.")
         row("Listens while it works", on(options["job_ears"]), flip("job_ears"), shade(options["job_ears"]),
             hint="During a job you asked for aloud, the microphone stays open: say \"no, the other tab\" to correct "
                  "it or \"stop\" to halt it. Heard on this PC. Needs the local voice files.")
@@ -24940,6 +25113,11 @@ class AnswerBox:
                 self.voice_hud()
         elif kind == "call_said":
             self.call_said(*payload)
+        elif kind == "call_locked":  # Windows was locked in the middle of a call
+            if payload == CALL["id"] and CALL["on"]:
+                self.end_call()
+        elif kind == "call_ahead":
+            self.call_ahead(*payload)
         elif kind == "call_answer":
             self.call_answered(*payload)
         elif kind == "call_problem":

@@ -47,9 +47,13 @@ real_mine = ns["wav_mine"]; real_near = ns["ear_ask"]
 def wrap_mine(path, **how): d = len(ns["wav_sound"](path)) / 32000; r = real_mine(path, **how); print("      piece %.1fs mine %s usual %s" % (d, r, ns["EAR"]["voice"]), flush=True); return r
 def near(*a, **k): r = real_near(*a, **k); print("      heard %r" % r[:90], flush=True); return r
 ns["wav_mine"] = wrap_mine; ns["ear_ask"] = near
+def first_box():
+    e = time.time() + 40
+    while time.time() < e and not ns["box_ref"]: time.sleep(.1)
+    time.sleep(2); return ns["box_ref"][0]
 def drive_name():
     try:
-        time.sleep(2); box = ns["box_ref"][0]; root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
+        box = first_box(); root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
         lines = {k: say(k) for k in ("Hey Ace, what is seven times eight?", "Hey Ace.", "Yo Ace.", "Ace.", "What is the capital of France?")}
         got = []; box.heard = lambda w, failed=False: got.append(w)
         def wait(f, sec):
@@ -72,7 +76,7 @@ def drive_name():
     print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
 def drive_key():
     try:
-        time.sleep(2); box = ns["box_ref"][0]; root = box.root; o["voice_reply"] = False; o["calls"] = os.environ.get("E_CALLS", "1") == "1"; o["wake"] = False; o["safe"] = False; o["quiet_until"] = 0; o["pause"] = 1.5
+        box = first_box(); root = box.root; o["voice_reply"] = False; o["calls"] = os.environ.get("E_CALLS", "1") == "1"; o["wake"] = False; o["safe"] = False; o["quiet_until"] = 0; o["pause"] = 1.5
         got = []; box.heard = lambda w, failed=False: got.append(w)
         def wait(f, sec):
             e = time.time() + sec
@@ -91,7 +95,7 @@ def drive_flow():
     """No pause after the name (E_FLOW=1): the call opens while they are still talking, all of it is the question, and nothing is
     lost where one recording ends and the next begins."""
     try:
-        time.sleep(2); box = ns["box_ref"][0]; root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
+        box = first_box(); root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
         got = []; box.heard = lambda w, failed=False: got.append((w, time.time()))
         def wait(f, sec):
             e = time.time() + sec
@@ -119,7 +123,77 @@ def drive_flow():
     except Exception:
         import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
     print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
-drive = drive_key if os.environ.get("E_KEY") else drive_flow if os.environ.get("E_FLOW") else drive_name
+def drive_ahead():
+    """How soon the answer is heard after the last word (E_AHEAD=1), with a model that needs half a second for its first words."""
+    try:
+        box = first_box(); root = box.root; o.update(voice_reply=True, calls=True, wake=True, safe=False, wake_ears="whisper", quiet_until=0, pause=1.5, pause_add=0.0, follow_up=False, local_model="")
+        ns["provider"] = "claude"; ns["claude_warm_ok"] = lambda: True; talk = ns["claude_talk"]; talk.refill = lambda model: None; asks, played, jobs = [], [], []
+        class Ready: poll = kill = lambda s: None
+        talk.ready = [Ready()]; ns["short_text"] = lambda p, *a, **k: "Short."; box.start_task = lambda *a, **k: jobs.append(a)
+        def ask(message, model, wait, piece):
+            words = message.split("The user says: ")[-1].split('"}')[0]; one = [time.time(), words, "ran"]; asks.append(one); answer = ["It is number %d, " % len(asks), "and that is all there is to say about it."]
+            for n, text in enumerate(answer):
+                e = time.time() + (.55 if n == 0 else .15)
+                while time.time() < e:
+                    if getattr(talk, "halt", lambda: False)(): one[2] = "dropped"; return {"result": "", "is_error": True, "halted": True}
+                    time.sleep(.02)
+                piece(text)
+            return {"result": "".join(answer)}
+        talk.ask = ask
+        class Sound:
+            SND_FILENAME = SND_NODEFAULT = SND_PURGE = 1; cut = threading.Event(); Beep = staticmethod(lambda *a: None)
+            def PlaySound(s, path, how):
+                if path is None: s.cut.set(); return
+                with wave.open(path) as w: sec = w.getnframes() / w.getframerate()
+                s.cut.clear(); played.append(time.time()); s.cut.wait(sec)
+        ns["winsound"] = Sound()
+        def wait(f, sec):
+            e = time.time() + sec
+            while time.time() < e and not f(): time.sleep(0.02)
+            return bool(f())
+        def over():
+            wait(lambda: not ns["ace_talking"](), 8); time.sleep(1.2); asks[:] = []; played[:] = []; jobs[:] = []
+        quiet = lambda sec: array.array("h", [0] * int(sec * 16000)); times = []; steps = []; put = ns["events"].put; hear = ns["ear_ask"]; loud = ns["speak_here"]
+        ns["events"].put = lambda e, *a: (steps.append((e[0], time.time())) if e[0] in ("call_ahead", "call_said", "call_start") else None, put(e, *a))[1]
+        def timed(name, f):
+            def g(*a, **k):
+                t = time.time(); r = f(*a, **k); steps.append(("%s %.2f" % (name, time.time() - t), time.time())); return r
+            return g
+        ns["ear_ask"] = timed("ears", hear); ns["speak_here"] = timed("voice", loud)
+        ns["set_wake"](True); ns["voice_ready"](); time.sleep(4.0)
+        def told(name, end, words, only=True):  # end: when the clip is over
+            heard = wait(lambda: played, 9); time.sleep(.4); real = [a for a in asks if a[2] == "ran"]
+            check(name, heard and real and words(real[-1][1].lower()) and (not only or len(real) == 1), (asks, played)); times.append(played[0] - end if played else 99)
+            print("      first sound %.2f s after the last word; asked %s" % (times[-1], [("%.2f" % (a[0] - end), a[1], a[2]) for a in asks]), flush=True); print("         " + ", ".join("%s @%.2f" % (n, t - end) for n, t in steps if t > end - 1), flush=True); steps[:] = []; over()
+        end = mic.play(say("Hey Ace, what is the tallest mountain in Africa?")); told("name and question in one breath", end, lambda w: "mountain" in w)
+        for n, q in enumerate(("What is a good name for a small brown dog?", "How many ounces are there in a pound?", "I think cats are better than dogs.")):
+            if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5)
+            end = mic.play(say(q)); told("in the call: " + q, end, lambda w: q.split()[-1].strip("?.") in w)
+        for gap in (.45, .7, .9):
+            if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5)
+            end = mic.play(say("How high is the tallest mountain?") + quiet(gap) + say("And how long does it take to climb it?")); time.sleep(max(0, end - time.time() - .1)); early = len(played)
+            told("they go on after %.2f s: nothing is said in between, and both are answered together" % gap, end, lambda w: "tallest" in w and "climb" in w, only=False); check("   (quiet until they had finished)", early == 0, early)
+        if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5); over()
+        end = mic.play(say("Open the calculator for me please.")); wait(lambda: jobs, 8); check("something to do is not asked as a question", not asks, asks)
+        print("      middle of the plain ones: %.2f s" % sorted(times[:4])[1], flush=True)
+        # On a PC that makes out words in 0.3 s the answer is asked for during the pause, and that one is used.
+        root.after(0, box.end_call); time.sleep(2); over(); now = [""]; real_ears = ns["ear_ask"]
+        mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(2.0); over(); times2 = []
+        def quick(sound, *a, **k): time.sleep(.3); return now[0]
+        ns["ear_ask"] = quick
+        for q in ("What is a good name for a small brown dog?", "How many ounces are there in a pound?", "I think cats are better than dogs."):
+            now[0] = q; end = mic.play(say(q)); told("a quick PC: " + q, end, lambda w: q.split()[-1].strip("?.") in w); times2.append(times[-1])
+        print("      middle on a quick PC: %.2f s" % sorted(times2)[1], flush=True); ns["ear_ask"] = real_ears
+        # Windows is locked in the middle of the call, then the name is said; then the same with "Answers while locked" on.
+        check("the PC is not taken for locked here", not ns["pc_locked"]()); real_lock = ns["pc_locked"]; ns["pc_locked"] = lambda: True
+        check("locking Windows ends the call", wait(lambda: not CALL["on"], 4)); over(); mic.play(say("Hey Ace.")); check("locked: the name opens nothing", not wait(lambda: CALL["on"], 6))
+        o["locked_voice"] = True; time.sleep(1); mic.play(say("Hey Ace.")); check("locked, and allowed: it does", wait(lambda: CALL["on"], 7))
+        ns["pc_locked"] = real_lock; check("a job that cannot see the screen says that the PC is locked", "locked" not in ns["why_failed"](OSError("screen grab failed")))
+        ns["pc_locked"] = lambda: True; check("   (and only then)", "Unlock it" in ns["why_failed"](OSError("screen grab failed")))
+    except Exception:
+        import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
+    print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
+drive = drive_ahead if os.environ.get("E_AHEAD") else drive_key if os.environ.get("E_KEY") else drive_flow if os.environ.get("E_FLOW") else drive_name
 Box = ns["AnswerBox"]; ns["box_ref"] = []
 orig = Box.__init__
 def init(self, *a, **k): orig(self, *a, **k); ns["box_ref"].append(self)
