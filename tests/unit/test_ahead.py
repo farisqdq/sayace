@@ -16,11 +16,15 @@ class Talk:
             piece(text)
         return {"result": "One, two."}
 foreign = [False]
+class Think(Talk):
+    """The careful one, for "are you sure"."""
+    asked = []
+    def ask(self, *a): Think.asked.append(a); return {"result": "No, it was 18."}
 ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "locked_out"],
           {"threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
            "claude_talk": Talk(), "CALL": {"on": True, "muted": False}, "EAR": {"barge": False, "keyed": False}, "speech_ready": lambda: True,
            "options": {"ears": "auto", "calls": True, "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True, "talk_foreign": lambda: foreign[0],
-           "talk_question": lambda words, context: ("opus" if words.startswith("ask opus") else "haiku", words), "claude_once": Talk()})
+           "talk_question": lambda words, context: ("opus" if words.startswith("ask opus") else "haiku", words), "claude_once": Talk(), "claude_think": Think(), "THINK_ASK": "(think harder)"})
 Ahead, ask = ns["Ahead"], ns["talk_ask"]
 def begin(words):
     threading.Thread(target=Ahead.begin, args=(words, ""), daemon=True).start(); time.sleep(.13)
@@ -39,6 +43,7 @@ Talk.asked.clear(); begin("old"); Ahead.now.began -= 20; follow("old"); check("o
 
 Talk.asked.clear(); begin("ask opus this"); check("a question for another model is not asked ahead", Ahead.now is None and not Talk.asked)
 report, got = follow("ask opus this"); check("   and is asked as always", Talk.asked == ["ask opus this"] and report["result"] == "One, two.")
+Talk.asked.clear(); Think.asked.clear(); follow("ask opus are you sure (think harder)"); check("are you sure goes to the careful one", len(Think.asked) == 1 and not Talk.asked, (Think.asked, Talk.asked))
 
 class Mic:
     def since(self, start): return b"\0\0" * 100

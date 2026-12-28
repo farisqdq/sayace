@@ -50,6 +50,10 @@ the loudness). `real_ears.sh PREFIX DISPLAY` does the same, and the Talk key, th
 to how sound is recorded: every other voice test replaces the microphone, and all of them passed while Ace was deaf on real PCs.
 Loudness is 0 to 32767 everywhere.
 
+`first_ears.sh PREFIX DISPLAY TAG 0 40 75` says "Hey Ace" in the first moments after Ace starts to listen, then talks over what Ace says:
+the numbers are how much of Ace's own voice comes back into the microphone, in percent (0 is headphones). `NOFIRST=1` leaves out the first part.
+Run it alone, on a quiet machine. `l_draft.py` is "check my essay against the rubric" and "are you sure".
+
 `pages/` reads made-up pages in a real Chromium, with the scripts Ace uses:
 
     cd tests/pages && python3 scripts.py ../../screen_answer.pyw scripts.json && node run.js && python3 check.py && python3 browser.py 90

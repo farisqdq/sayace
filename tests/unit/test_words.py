@@ -1,4 +1,4 @@
-import os, sys, struct, tempfile
+import time, os, sys, struct, tempfile
 sys.path.insert(0, os.path.dirname(__file__))
 from load import load
 from pathlib import Path
@@ -42,4 +42,19 @@ for u in (False, True):
     check("shortcut read (%s)" % ("unicode" if u else "ansi"), str(got) == "/x/Rent Sheet.xlsx", got)
 (tmp / "bad.lnk").write_bytes(b"junk")
 check("broken shortcut gives None", ns["shortcut_target"](tmp / "bad.lnk") is None)
+# --- the file behind a window's title, and behind Windows' own shortcut to it
+home = tmp / "home"; recent = home / "roam" / "Microsoft" / "Windows" / "Recent"; far = tmp / "elsewhere"
+for folder in (home / "Documents", recent, far): folder.mkdir(parents=True, exist_ok=True)
+keep_env = {k: os.environ.get(k) for k in ("USERPROFILE", "APPDATA")}; os.environ.update(USERPROFILE=str(home), APPDATA=str(home / "roam"))
+find = load(["find_recent", "shortcut_target"])["find_recent"]
+def put(path, age, data=b"x"): path.write_bytes(data); os.utime(path, (time.time() - age,) * 2)
+put(home / "Documents" / "Paper.docx", 5000); put(home / "Documents" / "Other notes.docx", 10); put(home / "Documents" / "My Paper draft.docx", 20)
+put(recent / "Paper.docx.lnk", 1, lnk(str(home / "Documents" / "Paper.docx"))); put(far / "Rubric.docx", 100); put(recent / "Rubric.docx.lnk", 1, lnk(str(far / "Rubric.docx"))); put(recent / "Gone.docx.lnk", 1, lnk(str(far / "Gone.docx")))
+check("the exact name, not the newest with a word of it", find("Paper.docx", exact=True, follow=True) == home / "Documents" / "Paper.docx", find("Paper.docx", exact=True, follow=True))
+check("also when the window hides the ending", find("Paper", exact=True, follow=True) == home / "Documents" / "Paper.docx")
+check("a file that is only in the recent list", find("rubric", follow=True) == far / "Rubric.docx", find("rubric", follow=True))
+check("a shortcut to a file that is gone", find("Gone.docx", exact=True, follow=True) is None)
+check("without that it is as before", str(find("rubric")).endswith("Rubric.docx.lnk"))
+for k, v in keep_env.items(): os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
 print("%d/%d END" % (sum(ok), len(ok)))

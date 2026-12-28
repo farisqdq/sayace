@@ -4,8 +4,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 from load import load
 said = {"foreign": False}
 ns = load(["DOING", "PLAIN_ASK", "NOT_PLAIN", "plain_question", "quick_ask", "LOOKS_BACK", "asks_back", "WAKE_SAID", "WAKE_LOOSE", "ASKS", "NOT_WORDS", "CALL_NOISE", "nameless", "one_word", "only_name", "say_plain",
-           "STOP_WORDS", "said_in_job", "sayable", "Aloud", "spoken_form", "SAY_FILES", "SHORT_ANSWER", "own_voice", "bare_words", "echo_said", "ECHO", "WAKE_NEAR", "WAKE_TWICE", "wake_heard", "after_name", "WAKE_SLIP"],
-          {"talk_foreign": lambda: said["foreign"], "in_english": lambda t: not said["foreign"], "western_marks": str, "walk_asks": lambda w: False, "collections": collections, "options": {"calls": True}})
+           "STOP_WORDS", "said_in_job", "sayable", "Aloud", "spoken_form", "SAY_FILES", "SHORT_ANSWER", "own_voice", "bare_words", "echo_said", "ECHO", "WAKE_NEAR", "WAKE_TWICE", "wake_heard", "after_name", "WAKE_SLIP",
+           "began_talking", "over_echo", "HISS", "THINK_AGAIN", "THINK_ASK", "thinks_again", "means_quiet", "call_control", "NEW_CHAT"],
+          {"talk_foreign": lambda: said["foreign"], "in_english": lambda t: not said["foreign"], "western_marks": str, "walk_asks": lambda w: False, "collections": collections, "options": {"calls": True},
+           "EAR": {"voice": 0}, "echo_now": lambda: world["echo"], "role_on": lambda: False, "walk_on": lambda: world["walk"]})
+world = {"echo": 0.0, "walk": False}
 bad = 0
 def check(name, good, extra=""):
     global bad
@@ -72,4 +75,53 @@ check("a long part is remembered to its end", ECHO["said"][-1][0] > time.time() 
 for words in ("do I have any new email", "do I have any homework", "what are the new messages in Slack"):
     check(f"about your own things, so a job: {words!r}", not plain(words))
 check("do I have to is a question like any other", plain("do I have to make the dough the day before?"))
+# --- "Hey Ace" said while the recording was only just starting
+began = ns["began_talking"]
+def start(voice, room): return [(i * 0.06, v) for i, v in enumerate(voice + room)]
+hit = began(start([900, 1400, 1300, 1100, 1500, 900, 1200, 1000], [30, 28, 31, 29]))
+check("somebody talking right at the start is not the room", hit and hit[0] < 40 and len(hit[1]) == 8, hit)
+check("a steady fan is the room", began(start([400] * 8, [390, 410, 400, 405])) is None)
+check("a quiet room is the room", began(start([30] * 8, [28, 31, 30, 29])) is None)
+check("a click is not somebody talking", began(start([3000, 2500, 2000, 40, 30, 30, 30, 30], [30, 28, 31, 29])) is None)
+check("too short to tell", began(start([900, 1000, 900], [30, 30])) is None)
+# --- talking over Ace, and Ace not taking itself for the user
+over, EAR = ns["over_echo"], ns["EAR"]
+def room(back, voice=0, user=None, count=60):
+    """Ace talks for a while, coming back as loud as back; then the user as loud as user. Returns (stopped itself, was heard)."""
+    ECHO.update(gain=None, twice=False, ratios=collections.deque(maxlen=60)); EAR["voice"] = voice
+    itself = False
+    for i in range(count):
+        world["echo"] = 0.05 + 0.10 * ((i * 7) % 5) / 4
+        itself = over(int(back * world["echo"] * (0.8 + 0.1 * (i % 5))) + 20, 20) or itself
+    heard = False
+    for i in range(12):
+        world["echo"] = 0.05 + 0.10 * ((i * 7) % 5) / 4
+        heard = heard or bool(user and over(int(back * world["echo"]) + user, 20))
+    return itself, heard
+for name, back in (("headphones", 0), ("quiet speakers", 2000), ("loud speakers", 9000)):
+    for voice in (0, 1500):
+        itself, heard = room(back, voice, 1500)
+        check(f"{name}, voice {'known' if voice else 'not known'}: does not stop itself", not itself)
+        check(f"{name}, voice {'known' if voice else 'not known'}: hears the user", heard)
+world["echo"] = 0.0
+ECHO["said"].clear(); ns["echo_said"]("To call me, just say hey Ace."); ns["echo_said"]("It will rain in the morning.")
+check("the name over a later sentence is the user", not ns["own_voice"]("Hey Ace", now=True))
+ns["echo_said"]("To call me, just say hey Ace.")
+check("the name while Ace says it is Ace", ns["own_voice"]("Hey Ace", now=True))
+# --- told to be quiet over what it says, with no name in front
+for words in ("stop", "Stop stop.", "stop talking", "okay stop", "shut up", "be quiet", "wait", "Hold on.", "stop it stop it", "please stop", "stop please", "that's enough", "top", "ace stop", "never mind", "no stop"):
+    check(f"quiet: {words!r}", ns["means_quiet"](words))
+for words in ("", "ok", "the bus stop", "stop by the store later", "wait for me", "so how was your day", "step two", "are you coming", "please"):
+    check(f"not quiet: {words!r}", not ns["means_quiet"](words))
+check("are you sure about this is a question", ns["quick_ask"]("are you sure about this") and ns["quick_ask"]("think about this again") and not ns["quick_ask"]("open this"))
+# --- "are you sure?", "think harder"
+again = ns["thinks_again"]
+for words in ("think harder", "Think harder about that.", "are you sure?", "Ace, are you sure about that?", "hey ace think again", "double check that", "wait, are you sure", "can you think it over", "think about that some more"):
+    check(f"thinks again: {words!r}", again(words, "User: x"))
+for words in ("think of a name for my dog", "are you sure my essay is good", "I think harder problems are fun", "are you there", "think about it", "is that right"):
+    check(f"not that: {words!r}", not again(words, "User: x"))
+check("nothing was said yet", not again("are you sure", ""))
+world["walk"] = True
+check("not in the middle of a recipe", not again("are you sure", "User: x"))
+
 print("all good" if not bad else f"{bad} FAILED"); sys.exit(bool(bad))
