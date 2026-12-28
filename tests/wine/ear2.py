@@ -141,11 +141,11 @@ def drive_ahead():
             return {"result": "".join(answer)}
         talk.ask = ask
         class Sound:
-            SND_FILENAME = SND_NODEFAULT = SND_PURGE = 1; cut = threading.Event(); Beep = staticmethod(lambda *a: None)
+            SND_FILENAME = SND_NODEFAULT = SND_PURGE = 1; SND_ASYNC, SND_NOSTOP = 2, 0; cut = threading.Event(); Beep = staticmethod(lambda *a: None)
             def PlaySound(s, path, how):
                 if path is None: s.cut.set(); return
                 with wave.open(path) as w: sec = w.getnframes() / w.getframerate()
-                s.cut.clear(); played.append(time.time()); s.cut.wait(sec)
+                s.cut.clear(); played.append(time.time()); how & 2 or s.cut.wait(sec)
         ns["winsound"] = Sound()
         def wait(f, sec):
             e = time.time() + sec

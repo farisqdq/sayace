@@ -75,3 +75,8 @@ Python, Pillow and the Inter fonts. The `s_*.py` files are drivers for `wine/`; 
 give each group its own copy of the folder. `s_board5.py` needs a screen of 1920 by 1080.
 
     cd tests/board && for t in unit_board words fit layout; do python3 $t.py | grep -c PASS; done
+- `tests/unit/test_race.py`: a step of a job never waits for a Claude that says nothing (stand-in processes that hang, are busy, write for long).
+- `tests/wine/again.py`: loud and late speakers in a call. Ace must not hear itself, stop, and say the sentence again. The player there behaves
+  the way Microsoft describes: a sound played the plain way cannot be ended.
+- `tests/wine/paste.py`: long text is pasted, and the clipboard gets back what it held.
+- `tests/wine/first_ears.py` checks what 5.67 did with the first words after a start. 5.68 took that out again, so some of it fails now.

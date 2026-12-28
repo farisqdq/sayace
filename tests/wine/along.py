@@ -7,12 +7,12 @@ ok, played, start = [], [], [0.0]
 def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good else "FAIL ") + name, extra if not good else "", flush=True)
 o, CALL, ECHO = ns["options"], ns["CALL"], ns["ECHO"]
 class Sound:  # plays in real time, and can be cut off
-    SND_FILENAME = SND_NODEFAULT = SND_PURGE = 1
+    SND_FILENAME = SND_NODEFAULT = SND_PURGE = 1; SND_ASYNC, SND_NOSTOP = 2, 0
     cut = threading.Event()
     def PlaySound(s, path, how):
         if path is None: s.cut.set(); return
         with wave.open(path) as w: sec = w.getnframes() / w.getframerate()
-        s.cut.clear(); played.append((round(time.time() - start[0], 2), round(sec, 2))); s.cut.wait(sec)
+        s.cut.clear(); played.append((round(time.time() - start[0], 2), round(sec, 2))); how & 2 or s.cut.wait(sec)  # (played in the background it returns at once)
 ns["winsound"] = Sound()
 o.update(voice_reply=True, quiet_until=0, local_model=""); ns["claude_warm_ok"] = lambda: True; ns["short_text"] = lambda p, *a, **k: "Short."; ns["provider"] = "claude"
 events = []; real_put = ns["events"].put; ns["events"].put = lambda e, *a: events.append((round(time.time() - start[0], 2), e))

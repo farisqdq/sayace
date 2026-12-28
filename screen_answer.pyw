@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.67"  # raise this with every published change
+APP_VERSION = "5.68"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -1945,7 +1945,9 @@ class ScreenDevice:
         # An address bar holds the page being looked at, never the start of what is about to be typed.
         whole = whole or secret or bool(re.search(r"\b(address|location|url)\b.*\bbar\b|\baddress and search\b", was["name"], re.I))
         press_keys("Ctrl+A" if whole else "Ctrl+End")
-        type_text(text)
+        long = len(text) >= PASTE_FROM and not secret and not is_shell(front_window(), text)
+        if not (long and paste_text(text)) or was["text"] is not None and not whole and field_now()["text"] == was["text"]:
+            type_text(text)  # (also when the field would not take a paste)
         if secret or not check or was["text"] is None or auto_stop.is_set():
             return None
         time.sleep(0.12)
@@ -2239,6 +2241,83 @@ def type_text(text, pace=0.012):
         time.sleep(pace)
 
 
+def clip_keep():
+    """What is on the clipboard now, to be put back later: text, pictures and files, as [(kind, bytes)]. None when it
+    cannot be read, or holds more than is sensible to copy: then it must not be written over."""
+    kernel32 = ctypes.windll.kernel32
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalSize.restype, kernel32.GlobalSize.argtypes = ctypes.c_size_t, [ctypes.c_void_p]
+    kinds = [13, 8, 15] + [user32.RegisterClipboardFormatW(name) for name in (
+        "HTML Format", "Rich Text Format", "PNG", "Preferred DropEffect")]  # 13: text, 8: a picture, 15: files
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
+        return None
+    try:
+        kept, total = [], 0
+        for kind in kinds:
+            handle = user32.GetClipboardData(kind) if user32.IsClipboardFormatAvailable(kind) else None
+            size = kernel32.GlobalSize(handle) if handle else 0
+            where = kernel32.GlobalLock(handle) if size else None
+            if not where:
+                continue
+            total += size
+            if total > 80_000_000:
+                return None
+            try:
+                kept.append((kind, ctypes.string_at(where, size)))
+            finally:
+                kernel32.GlobalUnlock(handle)
+        return kept if kept or not user32.CountClipboardFormats() else None
+    finally:
+        user32.CloseClipboard()
+
+
+def clip_back(kept):
+    """Put back what clip_keep found."""
+    kernel32 = ctypes.windll.kernel32
+    clipboard_text("")  # (empties it, and says how these calls are made)
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
+        return False
+    try:
+        for kind, data in kept:
+            handle = kernel32.GlobalAlloc(0x0002, len(data))
+            where = kernel32.GlobalLock(handle)
+            ctypes.memmove(where, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            user32.SetClipboardData(kind, handle)
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def paste_text(text):
+    """Put a long text into the field that has the keyboard, by way of the clipboard, which then gets back what it held.
+    Key by key it would take minutes, and a code editor adds brackets of its own to what is typed. False when it cannot be done."""
+    if private_front() or auto_stop.is_set():
+        return False
+    kept = clip_keep()
+    if kept is None or not clipboard_text(text.replace("\r\n", "\n").replace("\n", "\r\n")):
+        return False
+    try:
+        time.sleep(0.05)
+        return press_keys("Ctrl+V") is not False
+    finally:
+        time.sleep(min(2.0, 0.5 + len(text) / 40_000))  # (the program reads it a moment later)
+        clip_back(kept)
+
+
+PASTE_FROM = 200  # letters: from here on a text is pasted and not typed
+
+
 def type_out(window, text):
     """Worker thread for the write mode: go back to the window the user was in and type the text there."""
     result = "Typed it into the box."
@@ -2463,7 +2542,7 @@ SPOKE = {"at": 0.0}  # when Ace last began to say something
 # What the microphone picks up of Ace's own voice. How loud that is follows from the sound being played, which is
 # known, times how strongly this PC's speakers reach its microphone, which is learned while it talks. Anything clearly
 # louder is the user, and Ace stops talking at once. said: what it said lately, to tell its own words from theirs.
-ECHO = {"until": 0.0, "asked": False, "parts": collections.deque(maxlen=12), "ratios": collections.deque(maxlen=60), "gain": None, "twice": False, "left": [], "cut": None,
+ECHO = {"until": 0.0, "asked": False, "parts": collections.deque(maxlen=12), "ratios": collections.deque(maxlen=60), "gain": None, "twice": False, "left": [], "again": 0, "wary": 1.0,
         "said": collections.deque(maxlen=12)}
 
 
@@ -2500,32 +2579,27 @@ def echo_now():
     now, most = time.time(), 0.0
     for began, loud in list(ECHO["parts"]):
         at = (now - began) * 20
-        most = max([most, *loud[max(0, int(at - 12)):max(0, int(at + 3))]])
+        most = max([most, *loud[max(0, int(at - 20)):max(0, int(at + 3))]])  # (a wireless speaker or a TV plays late)
     return most
 
 
 def over_echo(level, floor):
-    """Is this more than Ace's own voice coming back? Learns how loud that is as it goes.
-
-    Tried out on made-up rooms: 19 replies and 60 voices, from headphones to loud speakers, with and without an echo. Up to 5.66
-    it cut itself off in up to half of the replies until it knew the user's voice, and once it did know it, somebody with
-    headphones or quiet speakers was not heard over it at all. Now it did the first in none, and heard the second nearly each time."""
-    voice = EAR["voice"] or 0
-    # (Below this it is the room or a hiss. A microphone that takes the noise away reads nothing in between, which is no guide.)
-    expected, quiet = echo_now(), max(3 * ((floor or 0) + 1), min(3 * HISS, 0.15 * (voice or 1200)))
-    # What is far softer than the user is, is the room; and once it was stopped for nothing in this reply, it takes more.
-    # (Such a moment still says how loud Ace comes back. It was left out up to 5.66, and then the only thing left to learn
-    # from was the user talking over it: that was taken for its own voice.)
-    near = level >= (0.6 if ECHO["twice"] else 0.3) * voice
+    """Is this more than Ace's own voice coming back? Learns how loud that is as it goes."""
+    expected, quiet = echo_now(), 3 * ((floor or 0) + 1)
+    if level < 0.3 * (EAR["voice"] or 0):
+        return False  # far softer than the user is: the room
+    if ECHO["twice"] and level < 0.6 * (EAR["voice"] or 0):
+        return False  # it was stopped for nothing once already in this reply
     if expected < 0.02:
-        return near and level > quiet * 1.2
-    if near and ECHO["gain"] is not None and level > quiet and level > 1.5 * ECHO["gain"] * expected:
+        return level > quiet * 1.2 * ECHO["wary"]
+    if ECHO["gain"] is not None and level > quiet and level > 1.9 * ECHO["wary"] * ECHO["gain"] * expected:
         return True
     # Moments when nothing comes back (the sound has not reached the room yet, or there are headphones) are kept apart.
     ECHO["ratios"].append(level / expected if level > quiet else 0.0)
     back = sorted(one for one in ECHO["ratios"] if one)
-    if len(back) >= 8:
-        ECHO["gain"] = back[int(len(back) * 0.8)]
+    if len(back) >= 12:
+        # (one from the quieter third: people talking in the room meanwhile must not count as Ace's own loudness)
+        ECHO["gain"] = 1.4 * back[int(len(back) * 0.3)]
     elif len(ECHO["ratios"]) >= 30:
         ECHO["gain"] = 0.0
     return False
@@ -2534,11 +2608,9 @@ def over_echo(level, floor):
 SHORT_ANSWER = re.compile(r"(?:yes|yeah|yep|yup|no|nope|sure|okay|ok|go ahead|do it|send it|allow|allow it)(?: (?:please|thanks|do it|go ahead))?")
 
 
-def own_voice(said, now=False):
-    """Are these words just Ace's own, picked up by the microphone? now: only what it said last counts, for the name said over
-    it. (It may have told them half a minute ago to say "Hey Ace".)"""
-    words = bare_words(said).split()
-    lately = " ".join(text for at, text in list(ECHO["said"])[-1 if now else 0:] if time.time() - at < 40)
+def own_voice(said):
+    """Are these words just Ace's own, picked up by the microphone?"""
+    words, lately = bare_words(said).split(), " ".join(text for at, text in list(ECHO["said"]) if time.time() - at < 40)
     if not words or STOP_WORDS.fullmatch(" ".join(words)):
         return not words
     if ECHO["asked"] and SHORT_ANSWER.fullmatch(" ".join(words)) and not set(words) & {
@@ -2572,7 +2644,8 @@ def last_word(path):
 
 
 def false_alarm():
-    """It was only its own voice after all: next time it has to be louder to count."""
+    """It was only its own voice after all: next time it has to be louder to count, for as long as Ace runs."""
+    ECHO["wary"] = min(3.0, ECHO["wary"] * 1.4)
     ECHO["gain"] = min(1e6, (ECHO["gain"] or 1) * 2)
     ECHO["ratios"].clear()
     go_on()
@@ -2581,7 +2654,8 @@ def false_alarm():
 def go_on():
     """It stopped talking for a noise or somebody else: it says the rest."""
     left, ECHO["left"] = ECHO["left"], []
-    if left and (speaking is ECHO["cut"] or not ace_talking()):  # (else it is saying something newer by now)
+    ECHO["again"] += 1
+    if left and ECHO["again"] <= 1:  # (once in a reply. In 5.67 it could hear itself, stop and start over without end.)
         threading.Thread(target=speak, args=(" ".join(left), True), daemon=True).start()
 
 
@@ -2589,9 +2663,13 @@ def barge_in():
     """The user started talking while Ace was: it stops at once."""
     reading_barged()
     SPOKE["at"] = 0.0
+    now = time.time()
+    # (What was played until now is still in the room for a moment, so that much is kept.)
+    heard = [(began, loud[:max(0, int((now - began) * 20) + 1)]) for began, loud in list(ECHO["parts"])]
     ECHO["parts"].clear()
-    ECHO["until"] = min(ECHO["until"], time.time())
-    ECHO["left"], ECHO["cut"] = list(getattr(speaking, "left", [])) if ace_talking() else [], speaking
+    ECHO["parts"].extend(heard)
+    ECHO["until"] = min(ECHO["until"], now)
+    ECHO["left"] = (speaking.rest() if hasattr(speaking, "rest") else []) if ace_talking() else []
     try:
         if speaking is not None:
             speaking.kill()
@@ -2696,7 +2774,7 @@ def speak(text, rest=False):
             time.sleep(0.05)
         if CALL["turns"] != turn or not CALL["on"]:
             return  # they said something new meanwhile, which is answered in place of this
-    ECHO.update(twice=rest, left=[])
+    ECHO.update(twice=rest, left=[], again=ECHO["again"] if rest else 0)
     with SPEAK_LOCK:  # two replies at the same moment: the later one, never both
         speak_now(text)
 
@@ -2725,7 +2803,7 @@ class SayAlong:
                 echo_said(text)
                 if self.spoken and self.spoken.add(text):
                     return
-                ECHO.update(twice=False, left=[])
+                ECHO.update(twice=False, left=[], again=0)
                 SPOKE["at"] = time.time()
                 if speaking and speaking.poll() is None:
                     speaking.kill()
@@ -3471,6 +3549,35 @@ def hear_here(path):
     return " ".join(words.split())
 
 
+PLAYING = {"who": None, "lock": threading.Lock()}  # the reply whose sound is playing now
+
+
+def play_sound(path, spoken):
+    """Play one sentence to its end, or until the reply is stopped. It is played in the background: only such a sound can be
+    ended by Windows. (Up to 5.67 it was played the other way. Ace then took itself for quiet while its voice went on in the
+    room, heard the rest of its own sentence, took that for somebody else, and said it all again.)"""
+    seconds, tries = wav_seconds(path), time.time() + 1.5
+    while True:
+        with PLAYING["lock"]:
+            if spoken.stopped:
+                return
+            again = PLAYING["who"] is spoken and time.time() < tries  # the sentence before it may still be ending: not over that
+            try:
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT | winsound.SND_ASYNC | (
+                    winsound.SND_NOSTOP if again else 0))
+                PLAYING["who"] = spoken
+                break
+            except RuntimeError:
+                if not again:
+                    raise
+        time.sleep(0.01)
+    echo_note(path)
+    spoken.part = (time.time(), seconds)
+    end = time.monotonic() + seconds + 0.03
+    while time.monotonic() < end and not spoken.stopped:
+        time.sleep(0.01)
+
+
 class Spoken:
     """A reply being said through Piper: looks enough like a running program for the rest of the app."""
 
@@ -3479,6 +3586,7 @@ class Spoken:
         self.thread = None
         self.left, self.until = [], time.time() + 180  # the sentences not said yet
         self.owed, self.open, self.proc = 0, False, None  # sentences still to be made; is more of the reply coming?
+        self.part = (0.0, 0.0)  # when the sentence being said began, and how long it is
 
     def add(self, text):
         """More of a reply that is still being written. It is made into sound while what came before is said."""
@@ -3498,10 +3606,20 @@ class Spoken:
 
     def kill(self):
         self.stopped = True
-        try:
-            winsound.PlaySound(None, winsound.SND_PURGE)
-        except Exception:
-            pass
+        with PLAYING["lock"]:
+            if PLAYING["who"] is self:  # (never the reply that came after it)
+                PLAYING["who"] = None
+                try:
+                    winsound.PlaySound(None, 0)
+                except Exception:
+                    pass
+
+    def rest(self):
+        """What is left to say, should it turn out to have been stopped for nothing. A sentence that was half said by then is
+        not begun again."""
+        began, seconds = self.part
+        half = self.left and seconds and time.time() - began >= 0.5 * seconds
+        return list(self.left[1:] if half else self.left)
 
 
 voice_box = {"proc": None, "speed": None, "lock": threading.Lock()}  # the voice program, kept loaded
@@ -4364,14 +4482,13 @@ def speak_here(text, more=False):
         try:
             while True:
                 if not spoken.stopped:
-                    echo_note(path)
-                    winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                    play_sound(path, spoken)
                 try:
                     os.unlink(path)
                 except OSError:
                     pass
                 if not spoken.stopped:
-                    spoken.left = spoken.left[1:]
+                    spoken.left, spoken.part = spoken.left[1:], (0.0, 0.0)
                 waited = time.time() + 12
                 while spoken.open and not spoken.owed and not spoken.stopped and time.time() < waited:
                     time.sleep(0.02)
@@ -4382,6 +4499,9 @@ def speak_here(text, more=False):
         except Exception:
             log_error("the natural voice, mid-sentence")
             spoken.owed += 1
+        ends = time.monotonic() + 0.25  # (the last word is still on its way out)
+        while time.monotonic() < ends and not spoken.stopped:
+            time.sleep(0.01)
         spoken.open = False
         if spoken.owed:  # stopped early: its remaining lines must not come out before the next reply's
             with voice_box["lock"]:
@@ -4989,8 +5109,6 @@ class EarlyLook:
     def __init__(self, send):
         self.send, self.at, self.tries = send, 0.9, 0
         self.heard_to, self.upto, self.looking, self.pauses, self.words = 0.0, None, False, 0, ""
-        self.over = False  # did it begin over something Ace was saying?
-        self.other = False  # was a whole sentence made out, without the name in it?
 
     def pause(self, mic, began, last, now):
         """In a call: at a short pause the words so far are made out already, while the recording goes on. When that was all
@@ -5032,7 +5150,7 @@ class EarlyLook:
         if self.at is None or not hasattr(mic, "since") or not (
                 now - began >= self.at or now - last > 0.25 and now - began > 0.45 and not self.tries) or not self.worth_it():
             return  # (asked each time: a recording that began while the last call was closing counts too)
-        self.at, self.sound, self.upto, self.over = None, mic.since(began - 0.3), last, EAR["barge"]
+        self.at, self.sound, self.upto = None, mic.since(began - 0.3), last
         self.send(self)
 
     def judge(self):
@@ -5042,14 +5160,12 @@ class EarlyLook:
         self.tries += 1
         upto = self.upto
         said = quick_words(path, NAME_HINT)
-        if wake_heard(said) is not None and said_once(said) == said and not (self.over and own_voice(said, now=True)):
+        if wake_heard(said) is not None and said_once(said) == said:
             # Only the name: unless they say more, that is all there is to write down. (Written out once more, so short a sound
             # now and then came back as nonsense, which was then answered.)
             if self.upto == upto:
                 self.words, self.upto = (said, upto) if only_name(said) else ("", None)
             return True
-        self.other = len(said.split()) >= 4 and wake_heard(said) is None and said_once(said) == said and not re.search(
-            r"\b(?:stop|quiet|shut up|wait|hold on|cancel|enough|never ?mind|pause)\b", said.lower())
         if self.tries == 1:
             self.at = 1.8
         else:
@@ -5070,20 +5186,6 @@ def tidy_said(words):
 HISS = 60  # of 32767: a microphone that takes the noise away sends nothing at all in between, and then a hiss is not speech
 
 
-def began_talking(start):
-    """The first readings of a recording, as (when, how loud). The room's noise is taken from the first third of a second,
-    and somebody who talked right then set that bar as high as their own voice, so nothing they said got over it. It shows
-    when they stop: what follows is far quieter. Returns (the room's real noise, the loud readings), or None."""
-    if len(start) < 9:
-        return None
-    first, last = sorted(one for at, one in start if at < 0.35), sorted(one for _at, one in start[-4:])
-    if not first or last[-1] > 0.2 * first[len(first) // 2]:
-        return None
-    room = last[1]
-    voiced = [(at, one) for at, one in start if one > max(2.5 * (room + 1), HISS)]
-    return (room, voiced) if len(voiced) >= 5 else None
-
-
 def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", stopped=None, lenient=False,
                  pause=None, ear=None, look=None):
     """Record from the default microphone until the speaker stops (or the Talk hotkey is pressed again,
@@ -5102,7 +5204,6 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
         lately, last_strong = collections.deque(maxlen=50), None  # the last two and a half seconds
         hits, run = 0, 0  # the most loud readings in a row (a click is a single one, a word is more), and those just now
         tops = []  # the six loudest readings: the peak is the least of them, so a few clicks do not count as speech
-        start = []  # the first seconds, while it is not certain that they began with nobody talking
         if ear:
             ear["barge"] = False
         pause = pause_now() if pause is None else pause
@@ -5140,7 +5241,6 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
                 # loudest: one click or the tail of Ace's own beep must not set the bar so high that a
                 # normal voice never clears it (which made the follow-up listen hear nothing).
                 quiet.append(level)
-                start.append((now, level))
                 floor = sorted(quiet)[len(quiet) // 2]
                 continue
             floor = level if floor is None else floor
@@ -5149,17 +5249,6 @@ def record_voice(limit=60.0, patience=7.0, need_speech=False, name="sa_mic", sto
                 floor = max(floor, min(lately))
             tops = sorted([*(tops if heard else list(lately)[-20:-1]), level], reverse=True)[:6]
             peak = tops[-1]
-            if start and not heard:
-                start.append((now, level))
-                said = began_talking(start)
-                if said:  # they were talking from the first moment, and that was taken for the room
-                    floor, voiced = said
-                    if ear and not CALL["on"]:  # (with the Talk key it can be Ace's own beep, so there only the bar is lowered)
-                        heard, first_loud, last_loud, last_strong, hits = True, voiced[0][0], voiced[-1][0], voiced[-1][0], len(voiced)
-                        tops = sorted((one for _at, one in voiced), reverse=True)[:6]
-                        peak = tops[-1]
-                if said or now > 4:
-                    start = []
             if ear is EAR:
                 EAR["top"] = max(EAR["top"], level)
             # Once they are speaking a softer sound still counts: sentences trail off, and the quiet end of
@@ -5419,6 +5508,7 @@ EAR = {"louds": collections.deque(maxlen=120), "floor": None, "level": 0.0, "lou
        "voice": None, "peak": 0, "other_at": 0.0, "top": 0, "ever": 0, "keyed": False, "turned": [], "looks": {}, "barge": False}  # what the microphone thread knows
 # (top: the loudest reading since the call opened; keyed: it was opened with the hotkey, and they have not said anything yet)
 CALL_IDLE = 30.0  # seconds of nobody saying anything after which a call ends by itself
+BARE_WORDS = re.compile(r"(?:(?:no|nope|nah|yes|yeah|yep|yup|ok|okay|sure|right|alright|oh|ah|uh|um|hm+|mm+|huh|bye|so|well|and|the|a|i)(?: |$))+")
 CALL_NOISE = {"you", "thank you", "thanks for watching", "thank you for watching", "thank you very much"}
 # (a full stop after one of these is only the speech program tidying up)
 UNFINISHED = re.compile(r"(\b(and|but|or|so|because|the|a|an|to|of|for|with|my|your|is|are|was|if|when|that|then|like|"
@@ -5443,14 +5533,6 @@ def call_control(words):
         if re.fullmatch(pattern, plain):
             return name
     return None
-
-
-def means_quiet(said):
-    """Is this telling Ace to stop talking, with no name in front? For what is said over its voice outside a call."""
-    words = re.sub(r"^(?:(?:hey|okay|ok|no|please|ace|alright|yo) )+(?=.)", "", bare_words(said))
-    words = re.sub(r"^(.+?)(?: \1)+$", r"\1", re.sub(r"(?: (?:please|now|ace|already))+$", "", words))
-    return bool(STOP_WORDS.fullmatch(words) or call_control(words) == "quiet" or re.fullmatch(
-        r"top|pop|step|stock|stopped|stuck|wait(?: a (?:second|minute|sec))?|hold on|(?:thats |that is )?enough|quiet|silence|hush|pause", words))
 
 
 NEW_CHAT = r"((start|open|make|begin|create|give me)( me)? )?(a |another )?(new|fresh) (chat|conversation)"
@@ -5484,12 +5566,9 @@ def wake_loop(stop, call_only=False):
 
     def hush():
         # in a call it goes on listening while Ace talks, so that the user can talk over it
-        # and outside one too, when it listens for the name: "Hey Ace" and "stop" have to be heard over what it says. (Up to
-        # 5.66 only while it read something out. The first start after an update it was deaf while it said that it was back.)
-        # A Windows voice cannot go on where it was cut off, so with one of those it waits.
+        # and outside one, while it reads something out: "Ace, stop" has to be heard then
         return over() or mic_busy.is_set() or (ace_talking() and (
-            not CALL["on"] and not (options["wake"] and speech_ready() and (READING["on"] or not isinstance(speaking, subprocess.Popen)))
-            or CALL["muted"])) or (
+            not CALL["on"] and not (READING["on"] and options["wake"] and speech_ready()) or CALL["muted"])) or (
             not CALL["on"] and (quiet_now() or JOB_EARS["on"])) or locked_out()
     threading.Thread(target=ear_mind, args=(pieces, over), daemon=True).start()
     try:
@@ -5608,10 +5687,6 @@ def ear_mind(pieces, over):
                         events.put(("walk_said", moved))
                         continue
                 if not CALL["on"]:
-                    looked = EAR["looks"].get(path.name)
-                    if barged and looked and looked.tries > 1 and looked.other and wav_seconds(path) < 4.5:
-                        false_alarm()  # said to somebody else: Ace says the rest without looking at it all over again
-                        continue
                     quick = name_near(path)
                     if not quick:
                         # The TV or somebody else was talking already: then the name is where it gets louder.
@@ -5621,10 +5696,8 @@ def ear_mind(pieces, over):
                             wav_store(path, data[front:end])
                             quick = name_near(path, retry=True)
                         if not quick:
-                            if barged and means_quiet(without_echo(tidy_said(hear_here(path)))):
-                                if READING["on"]:
-                                    events.put(("heard", "stop"))  # "Say stop to stop", it says there
-                                ECHO["left"] = []  # (anything else it was saying just ends: a job is only stopped by "Ace, stop")
+                            if barged and READING["on"] and STOP_WORDS.fullmatch(bare_words(without_echo(tidy_said(hear_here(path))))):
+                                events.put(("heard", "stop"))  # "Say stop to stop", it says there
                             elif barged:
                                 false_alarm()  # a noise over what is being read: it reads on
                             continue
@@ -5638,7 +5711,7 @@ def ear_mind(pieces, over):
                 if not opener and not wav_mine(path, soft=softer(peak)) and not turned_away(peak):
                     noise, EAR["other_at"] = loud, time.time()  # a noise, the TV, or somebody else
                     if barged:
-                        go_on()
+                        false_alarm()  # (most often it is Ace's own voice, which does not sound like the user either)
                     continue
                 began = time.time()
                 if quick and wake_heard(quick) == "" and wav_seconds(path) < 2.9:
@@ -5657,22 +5730,23 @@ def ear_mind(pieces, over):
             if call != CALL["id"]:
                 continue  # said before the user hung up: not to be acted on
             said = tidy_said(said)
-            if barged and own_voice(said, now=not CALL["on"]):
+            if barged and own_voice(said):
                 said = last_word(path) if CALL["on"] and speech_ready() and options["ears"] == "auto" else ""
                 if not said:
                     false_alarm()
             elif barged:
+                ECHO["wary"] = max(1.0, ECHO["wary"] / 1.4)  # it was the user
                 said = without_echo(said)
                 if re.fullmatch(r"so|top|pop|step|stock|stopped|stuff|stuck", bare_words(said)):
                     said = "stop"  # one short word over Ace's voice
-            elif len(said.split()) > 2 and began_at < ECHO["until"] + 0.3 and own_voice(said):
+            elif len(said.split()) > 2 and began_at < ECHO["until"] + 0.8 and own_voice(said):
                 said = ""  # (what they begin to say after it has finished is theirs, also when Ace said the same words)
             plain = " ".join(re.sub(r"[^a-z0-9 ]", " ", said.lower()).split())
             plain = plain_words(said) if talk_foreign() else plain
             if not plain or plain in CALL_NOISE:
                 noise = loud
                 if barged and not own_voice(said):
-                    go_on()
+                    false_alarm()
                 if opener and CALL["on"]:
                     VOICE["now"] = None  # nothing was said into the key: whoever speaks first
             elif not CALL["on"]:
@@ -7241,7 +7315,7 @@ def job_ears():
                     continue
                 if not wav_mine(path):
                     if ear["barge"]:
-                        go_on()
+                        false_alarm()
                     continue
                 said = hear_here(path)
                 if ear["barge"] and own_voice(said):
@@ -7287,7 +7361,7 @@ def listen_once(follow, over=False):
             if not wav_mine(path):
                 path = None
                 if over and ear["barge"]:
-                    go_on()
+                    false_alarm()
         if follow and CALL["on"]:
             return events.put(("heard_nothing", None))  # a call opened meanwhile, which has its own ears
         if not follow:
@@ -7947,7 +8021,7 @@ def short_text(prompt, small=True):
                 "--max-turns", "1", "--tools", "", "--disallowedTools", "mcp__*"], 60)
             if code == 0 and answer:
                 return answer.strip()
-        if api_key and provider != "claude":
+        if gemini_spare():
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
             response = client.models.generate_content(
                 model=MODEL, contents=[prompt],
@@ -7967,7 +8041,7 @@ def look_text(prompt, png):
             if code == 0 and answer.strip():
                 add_usage("claude")
                 return answer.strip()
-        if api_key and provider != "claude":
+        if gemini_spare():
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45_000))
             response = client.models.generate_content(
                 model=MODEL, contents=[types.Part.from_bytes(data=png, mime_type=picture_type(png)), prompt],
@@ -8694,10 +8768,11 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.67: Ace hears the first \"Hey Ace\" right after it starts, and no longer goes deaf for a moment half a minute later. In a call, or with \"Hey Ace\" on, talk over it at any "
-             "time, with headphones too, and it stops and listens. It no longer cuts itself off with loud speakers. If you were talking to somebody else, it carries on with "
-             "its sentence. Say \"think harder\" or \"are you sure\" and the best model checks the last answer. Say \"check my essay "
-             "against the rubric\" and Ace lists what a grader could mark down and where; you do the fixing.")
+WHATS_NEW = ("New in 5.68: Ace no longer hears itself and starts over: listening is back to the way it was before 5.67. Jobs no longer sit and "
+             "wait. When Claude goes quiet or is overloaded, Ace asks again after a few seconds, and then asks another Claude model. While "
+             "Claude writes something long you see what it is and how far along it is. Long text and code are pasted and not typed letter "
+             "by letter. Ace knows how to build in Roblox Studio, a piece at a time. A Gemini key with no money left is not used as the "
+             "spare any more, and when a job stops, Ace tells you the real reason.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -10779,7 +10854,7 @@ def reading_stopped():
 
 def read_screen(phone):
     """Have the AI read the screen, and say each sentence as soon as it is written."""
-    if limited() and not (api_key and provider != "claude"):  # (Gemini still reads it while Claude is out)
+    if limited() and not gemini_spare():  # (Gemini still reads it while Claude is out)
         return limit_line()
     turn = PHONE_VOICE["turn"]  # the phone's hush moves this on, and nothing more of this reading is for it
     asked = READING["run"]
@@ -10827,7 +10902,7 @@ def read_screen_ask(png, piece, cut):
                 return answer, True
             if not passing and (limited() or plan_limit("".join(streamed))):
                 del streamed[:]  # what came was the notice, not the screen
-        if api_key and provider != "claude" and not streamed and not cut():
+        if gemini_spare() and not streamed and not cut():
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45_000))
             last = None
             for last in client.models.generate_content_stream(
@@ -11378,7 +11453,7 @@ def watch_ask(prompt):
                                                       "--disallowedTools", "mcp__*"], 60)
         if code == 0 and answer:
             return answer.strip()
-    if api_key and provider != "claude":
+    if gemini_spare():
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
         response = client.models.generate_content(
             model=MODEL, contents=[prompt],
@@ -14591,7 +14666,7 @@ def draft_check(copied=False, this=False):
     hidden = private_here()
     if hidden:
         return private_says(hidden)
-    if limited() and not (api_key and provider != "claude"):
+    if limited() and not gemini_spare():
         return limit_line()
     if time.time() - DRAFT["at"] > 1800:
         DRAFT.update(mine=None, rules=None, clip=None)
@@ -14807,7 +14882,7 @@ def walk_begin(photo=None, talked=False):
     hidden = "" if photo is not None else private_here()
     if hidden:
         return private_says(hidden)
-    if limited() and not (api_key and provider != "claude"):
+    if limited() and not gemini_spare():
         return limit_line()
     got = walk_get(photo)
     if not got and talked:
@@ -17155,7 +17230,22 @@ def window_watch(handle):
             log_error("watching the window")
 
 
+GEMINI_OUT = {"until": 0.0}  # its key has no money left for this month: until when it is not tried
+
+
+def gemini_spent(problem):
+    """Remember it when Gemini said that its key's budget is used up."""
+    if getattr(problem, "code", None) == 429 and re.search(r"spending cap|spend cap", str(getattr(problem, "message", "")), re.I):
+        GEMINI_OUT["until"] = time.time() + 6 * 3600
+
+
+def gemini_spare():
+    """Can Gemini step in when Claude does not answer? Not when it is switched off, and not when its budget is used up."""
+    return bool(api_key) and provider != "claude" and (provider == "gemini" or GEMINI_OUT["until"] < time.time())
+
+
 def api_error_text(e):
+    gemini_spent(e)
     note_error("gemini", f"API error {e.code}: {e.message}")
     if e.code in (401, 403) or "API key" in str(e.message):
         return "Gemini didn't accept your key. Open Settings, AI, and press Change next to Gemini API key."
@@ -17286,6 +17376,10 @@ TASK_PROMPT = (
     "events, use the search action (text = a few words to look up): it gives back recent news headlines with "
     "their dates, and for sports the final scores of recent games, in a moment, without touching the screen. Note what you need from them in remember. Use real, "
     "recent facts and today's date, never made-up or old examples. "
+    "BIG THINGS: the user waits while you write, so never write a very long script or text in one step when it can be done "
+    "in parts. Make the smallest version that works first, in under about 2,000 characters, so there is something to see "
+    "within seconds, then add to it part by part on the next steps. (A file is the exception: write_file replaces the "
+    "whole file, so give it whole.) "
     "MORE: when several things in this same screenshot can be done one after another without looking again "
     "(ticking the answers to several questions, filling several fields), give the first as the action and the "
     "rest, in order, in more: a list of up to 16 further click, type, select, key or scroll actions, each with "
@@ -17687,23 +17781,33 @@ def task_move(client, config, png, ask):
 
     Follows the "Answers from" setting: Claude through Claude Code when it is set up, and Gemini
     when that is the choice or when Claude gives nothing usable and there is a Gemini key."""
+    reason = ""
     if provider != "gemini" and find_claude():
-        try:
-            answer = claude_step_look(ask, png)
-            code, problem = 0, ""
-            if "{" not in answer and not auto_stop.is_set():
-                code, answer, problem = claude_look(TASK_PROMPT + CLAUDE_TASK_TAIL + "\n\n" + ask, png)
-            if code == 0 and "{" in answer:
-                move, _ = json.JSONDecoder().raw_decode(answer[answer.index("{"):])  # the first object only
-                if isinstance(move, dict) and move.get("action"):
-                    add_usage("claude")
-                    return move, "claude"
-            reason = " ".join((answer or problem or f"exit code {code}").split())[-200:]
-        except Exception as e:
-            reason = f"{type(e).__name__}: {e}"
-        if auto_stop.is_set():
-            return {}, None  # stopped meanwhile: no other way is tried
-        if provider == "claude" or not client:
+        for go in (1, 2):
+            answer = ""
+            try:
+                answer = claude_step_look(ask, png)
+                code, problem = 0, ""
+                if "{" not in answer and not auto_stop.is_set() and not limited():
+                    code, answer, problem = claude_look(TASK_PROMPT + CLAUDE_TASK_TAIL + "\n\n" + ask, png, timeout=90)
+                if code == 0 and "{" in answer:
+                    move, _ = json.JSONDecoder().raw_decode(answer[answer.index("{"):])  # the first object only
+                    if isinstance(move, dict) and move.get("action"):
+                        add_usage("claude")
+                        return move, "claude"
+                reason = " ".join((answer or problem or f"exit code {code}").split())[-200:]
+            except ClaudeSilent as e:
+                reason, answer = str(e), ""
+            except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
+            if auto_stop.is_set():
+                return {}, None  # stopped meanwhile: no other way is tried
+            if "{" not in answer:
+                break
+            # It answered, but not with a step that can be read (cut off, as a very long one can be): once more, smaller.
+            ask += "\nYour last reply could not be used: it was not one complete JSON object. Take a smaller step this time."
+        note_error("claude", "a step of a job: " + reason)
+        if not client or not gemini_spare():
             raise RuntimeError("Claude did not give a usable step (" + reason + ")")
     if not client:
         raise RuntimeError("no Gemini API key, and Claude Code is not set up")
@@ -17714,7 +17818,10 @@ def task_move(client, config, png, ask):
                 contents=[types.Part.from_bytes(data=png, mime_type=picture_type(png)), ask])
             break
         except errors.APIError as e:
+            gemini_spent(e)
             if attempt == 2 or (e.code or 0) < 500:
+                if reason:  # Gemini was only the way out: what went wrong is that Claude did not answer
+                    raise RuntimeError("Claude did not give a usable step (" + reason + ")") from e
                 raise
             time.sleep(2)  # a busy or slow server: one more try
     count_gemini(response)
@@ -17894,7 +18001,7 @@ def pdf_text(path):
              "--disallowedTools", "mcp__*"], 240)
         if code == 0 and answer:
             return answer
-        if provider == "claude" or not api_key:
+        if not gemini_spare():
             raise ValueError("Claude could not read the PDF: " + " ".join((answer or problem).split())[-160:])
     if not api_key:
         raise ValueError("reading a PDF needs Claude set up or a Gemini key")
@@ -18209,13 +18316,15 @@ def slow_tick(box):
     if waited <= 5:
         return
     late = waited >= max(15.0, 2 * SLOW_USUAL[state["kind"]])
-    reason = slow_reason(state["kind"], state["since"]) if late else ""
+    live = LIVE["text"] if state["kind"] == "think" else ""  # (said by the step itself: better than a guess)
+    reason = live or (slow_reason(state["kind"], state["since"]) if late else "")
     if late:
         slow_still(box, state)
     text = f", {int(waited)} s" + (f". {reason[0].upper() + reason[1:]}" if reason else "")
     if text != state["text"]:
-        fresh = reason and not state["reason"]
-        state.update(text=text, reason=reason)
+        about = re.sub(r"[\d,]+", "", reason)  # (not told again for every second or letter)
+        fresh = reason and (not state["reason"] or state["key"][0] == "job" and about != state.get("about"))
+        state.update(text=text, reason=reason, about=about)
         slow_draw(box, state)
         if fresh and state["key"][0] == "job":
             portal_tell(t="step", text=(box.chat_run.get("now") or "Still on it") + text, now=True)
@@ -18600,6 +18709,26 @@ def lesson_answer(question, reply, page, tab):
     words = " ".join(str(reply).split())
     if len(said_words(words)) > 3 and not YES_REMEMBER.fullmatch(said_words(words)):
         JOB_LESSONS.append({"site": place_of(page, tab), "said": words[:300], "question": " ".join(str(question).split())[:200]})
+
+
+APP_NOTES = [  # how to work in some programs, given with a step while their window is in front: (its title, what to know)
+    (r"\bRoblox Studio\b",
+     "On the start page, open the Baseplate template first. In an open place, build with the Command Bar and not by clicking: "
+     "the key Ctrl+9 puts the cursor in it (it is also under Window, Script). What is typed there and run with Enter is Luau "
+     "that changes the place at once: parts, lighting, and scripts too (Instance.new('Script') with its Source set, in "
+     "ServerScriptService). So one step is: key Ctrl+9, and in more: type the code, then key Enter. Write the code on one line, "
+     "without line breaks and without -- comments, under 2,000 characters a piece: first the ground, the start and the main "
+     "platforms, then the rules of the game, then coins, a timer, sounds and looks. Keep the parts in one folder in workspace, "
+     "and have the first piece remove an older folder of that name. After each piece look at the result, and at the Output "
+     "window (under Window, Script) for red errors, and mend those before going on. F5 plays the game, Shift+F5 stops it. "
+     "Make it a real game: a goal, a way to lose, a score. Never publish it unless the job says so."),
+]
+
+
+def app_note(page):
+    """What Ace knows about working in the program in front, else ""."""
+    found = next((words for title, words in APP_NOTES if re.search(title, str(page))), "")
+    return f"\nHow this program works: {found}\n" if found else ""
 
 
 def lessons_note(page, tab):
@@ -19753,7 +19882,7 @@ def run_task(task, hand_in_freely=False, context=""):
                 lesson_heard(task_notes, page, browser)
                 keep.said(task_notes)
                 del task_notes[:]
-            ask += lessons_note(page, browser) + keep.note()
+            ask += app_note(page) + lessons_note(page, browser) + keep.note()
             if cleared:  # said once, on the turn right after the approval, so the action is not repeated later
                 ask += "\nThe user has just approved this, so do it now: " + approved[-1]
             events.put(("task_now", "Working out what to do next"))
@@ -20274,6 +20403,8 @@ def run_task(task, hand_in_freely=False, context=""):
         log_error("task")
         REPORTER["job_error"] = type(e).__name__  # (for the report: the message below is written for people)
         summary = "Stopped: " + why_failed(e, "finish that job", asked=True)
+        if "Claude did not give a usable step" in str(e) and not limited():
+            summary = re.sub(r" (?:Try again|Check your)[^.]*\.$", "", summary) + " Say \"carry on\" and I'll go on from here."
     finally:
         if not given_up():
             try:
@@ -20605,7 +20736,7 @@ def produce_file(request, png):
         except Exception as e:
             reason = f"{type(e).__name__}: {e}"
     if not filled(deck):
-        if provider == "claude" or not api_key:
+        if not gemini_spare():
             raise RuntimeError("Claude did not write it (" + (reason or "empty reply") + ")")
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=300_000))
         response = client.models.generate_content(
@@ -21275,6 +21406,9 @@ class ClaudeWarm:
         threading.Thread(target=send, daemon=True).start()  # a stuck process must not stop the app here
         deadline, started, written = time.time() + timeout, False, []
         while True:
+            if time.time() > deadline + 240:  # (one that goes on writing is let finish, but not for ever)
+                proc.kill()
+                raise subprocess.TimeoutExpired("claude", timeout)
             # A working process says something within seconds; one that says nothing is set aside, and
             # the question goes the slower, sure way instead.
             wait = max(0.1, (deadline - time.time()) if started else min(25.0, deadline - time.time()))
@@ -21338,6 +21472,199 @@ class ClaudeWarm:
             procs, self.ready = self.ready, []
         for proc in procs:
             proc.kill()
+
+    QUIET = {"start": 15.0, "asked": 12.0, "writing": 25.0, "last": 25.0}  # seconds without a word before another is asked
+    LONGEST = 600.0  # one that goes on writing is let finish, up to this (a step of twelve minutes is cut off from outside)
+    PATIENCE = 180.0  # how long it is tried when nobody answers at all
+    first = 0.0  # how long it usually takes on this PC until the answer begins (a big picture on a slow line)
+
+    def race(self, message, model):
+        """One step of a job. Claude starts to answer within a second or two and is then never silent for long. So one that
+        is silent, or that finds its model busy, is not waited for: another is asked beside it, the third time another
+        model, and the first that answers is taken. Returns a report as ask does, or None when nothing readable came
+        (an old Claude Code), and raises ClaudeSilent, with the reason, when nobody answered."""
+        if limited():
+            return {"type": "result", "result": "", "is_error": True, "limit": True}
+        inbox, runs, began, why = queue.Queue(), [], time.time(), ""
+        turns = [model, model] + {"sonnet": ["opus", "haiku"], "opus": ["sonnet", "haiku"]}.get(model, ["sonnet", "sonnet"])
+        down, asked_net, seen = 0.0, 0.0, 0.0
+
+        def end(run):
+            run["over"] = True
+            if run["proc"]:
+                run["proc"].kill()
+
+        def go():
+            which = turns.pop(0)
+            if len(runs) == 1 and runs[0]["busy"] and which == model and turns:
+                which = turns.pop(0)  # the model itself is busy: the same one again would only wait beside it
+            run = {"model": which, "born": time.time(), "last": time.time(), "state": "start", "busy": "", "text": [], "over": False, "proc": None, "odd": False}
+            first = not runs
+
+            def work():
+                try:
+                    proc = run["proc"] = self.take(which) if first else self.spawn(which)
+                    if run["over"]:
+                        return proc.kill()
+
+                    def send():
+                        try:
+                            proc.stdin.write(message)
+                            proc.stdin.close()
+                        except (OSError, ValueError):
+                            pass
+                    threading.Thread(target=send, daemon=True).start()
+                    for line in proc.stdout:
+                        inbox.put((run, line))
+                except Exception:
+                    log_error("starting Claude for a step")
+                finally:
+                    inbox.put((run, None))
+            alive = [one for one in runs if not one["over"]]
+            if len(alive) > 1 or alive and memory_free() < 1.5:
+                end(alive[0])
+            runs.append(run)
+            threading.Thread(target=work, daemon=True).start()
+            if not first:  # those kept ready may be stuck in the same way
+                self.close()
+                live_say(f"Claude is busy, so I'm asking {which.capitalize()}" if which != model else
+                         "Claude went quiet, so I asked again")
+
+        def stuck(run, now):
+            if run["busy"] and turns:
+                return True
+            limit = self.QUIET[run["state"]] if turns else self.QUIET["last"]
+            if run["state"] != "writing":
+                limit = max(limit + len(message) / 200_000, min(60.0, 3 * self.first))
+            return now - run["last"] > limit
+        try:
+            go()
+            while True:
+                try:
+                    run, line = inbox.get(timeout=0.1)
+                except queue.Empty:
+                    run = line = None
+                now = time.time()
+                if self.halt():
+                    return {"type": "result", "result": "", "is_error": True, "halted": True}
+                if run and not run["over"]:
+                    head = (line or "")[:60].replace(" ", "")
+                    if line is None:
+                        run["over"] = True
+                        why = why or "it ended without an answer"
+                    elif not head.startswith("{") or '"type":"user"' in head and run["state"] == "start":
+                        run["odd"] = True  # not Claude Code's own reply format
+                        end(run)
+                    elif '"stream_event"' in head:
+                        if run["state"] != "writing":
+                            took = now - run["born"]
+                            self.first = took if not self.first else self.first * 0.7 + took * 0.3
+                            for other in runs:
+                                if other is not run and not other["over"] and other["state"] != "writing":
+                                    end(other)
+                        run.update(state="writing", last=now, busy="")
+                        try:
+                            event = json.loads(line)["event"]
+                        except (ValueError, KeyError, TypeError):
+                            continue
+                        if event.get("type") == "message_start":
+                            run["text"] = []
+                        piece = (event.get("delta") or {}).get("text") if event.get("type") == "content_block_delta" else None
+                        if piece:
+                            run["text"].append(piece)
+                        elif event.get("type") == "message_stop" and run["text"]:
+                            whole = "".join(run["text"])
+                            if plan_limit(whole):
+                                return {"type": "result", "result": "", "is_error": True, "limit": True}
+                            return {"type": "result", "result": whole, "is_error": False}
+                        if now - seen > 0.3:
+                            seen = now
+                            live_writing("".join(run["text"]), now - began)
+                    else:
+                        try:
+                            told = json.loads(line)
+                        except ValueError:
+                            continue
+                        if told.get("subtype") == "api_retry":
+                            code = told.get("error_status")
+                            why = f"{code or ''} {told.get('error') or 'no connection'}".strip()
+                            if (told.get("attempt") or 0) >= 3 or run["busy"]:
+                                run["busy"] = why
+                        elif told.get("type") == "result":
+                            if plan_limit(told.get("result")):
+                                return {"type": "result", "result": "", "is_error": True, "limit": True}
+                            if not told.get("is_error") and str(told.get("result") or "").strip():
+                                return told
+                            why = str(told.get("result") or why)[-200:]
+                            end(run)
+                            if re.search(r"/login|api key|authenticat|oauth", why, re.I):
+                                raise ClaudeSilent(why)
+                        elif run["state"] == "start":
+                            run.update(state="asked", last=now)
+                    if run["state"] == "writing" and now - began > self.LONGEST:
+                        raise ClaudeSilent("timed out: it was still writing")
+                alive = [one for one in runs if not one["over"]]
+                if any(not stuck(one, now) for one in alive):
+                    continue
+                if runs and all(one["odd"] for one in runs):
+                    return None
+                # Nobody is answering. Is it the internet? Then it is waited for, and a fresh start is made when it is back.
+                if now - asked_net > (4 if down else 20):
+                    asked_net = now
+                    slow_net_test()
+                    continue
+                if SLOW_NET["at"] < asked_net and now - asked_net < 12:
+                    continue
+                if SLOW_NET["down"]:
+                    down = down or now
+                    live_say("The internet is down. I'll go on when it's back")
+                    if now - down > 600:
+                        raise ClaudeSilent("no internet: failed to connect")
+                    continue
+                if down:  # it is back
+                    for one in alive:
+                        end(one)
+                    self.close()
+                    down, turns, began = 0.0, [model, model, "haiku"], now
+                    runs.clear()
+                    go()
+                    continue
+                if not turns and now - began < self.PATIENCE:
+                    turns = [model, "haiku" if model != "haiku" else "sonnet"]
+                if not turns:
+                    raise ClaudeSilent(why or "timed out: no reply within three minutes")
+                go()
+        finally:
+            for one in runs:
+                end(one)
+            live_say("")
+            if len(runs) > 1 and not self.halt():
+                threading.Thread(target=self.refill, args=(model,), daemon=True).start()
+
+
+class ClaudeSilent(RuntimeError):
+    """Claude was asked several times over and did not answer. Its words are the reason."""
+
+
+LIVE = {"text": ""}  # what is known about the step being decided right now, for the line in the chat
+
+
+def live_say(text):
+    LIVE["text"] = text
+
+
+def live_writing(answer, waited):
+    """While a step is being written: what it is, once that can be read, and how much of it there is."""
+    note = re.search(r'"note"\s*:\s*"((?:[^"\\]|\\.)*)"', answer)
+    kind = re.search(r'"action"\s*:\s*"(\w+)"', answer)
+    if note and len(answer) > 500 and not (kind and kind[1] in ("done", "ask")):
+        try:
+            words = json.loads('"' + note[1] + '"', strict=False).strip().rstrip(".")
+        except ValueError:
+            words = ""
+        live_say((words[:90] + ". " if words else "") + f"{round(len(answer), -2):,} letters written so far")
+    elif not answer and waited > 4:
+        live_say("Thinking it through")
 
 
 claude_warm = ClaudeWarm()
@@ -21425,11 +21752,13 @@ def claude_step_look(ask, png):
         {"type": "image", "source": {"type": "base64", "media_type": picture_type(png), "data": base64.b64encode(png).decode("ascii")}},
         {"type": "text", "text": ask}]}}
     try:
-        report = claude_step.ask(json.dumps(message) + "\n", options["claude_model"], 150) or {}
+        report = claude_step.race(json.dumps(message) + "\n", options["claude_model"]) or {}
         answer = "" if report.get("is_error") else str(report.get("result") or "").strip()
         if not report.get("halted"):
             claude_step.missed = 0 if answer else claude_step.missed + 1
         return answer
+    except ClaudeSilent:
+        raise
     except Exception:
         log_error("a step, the quick way")
         return ""
@@ -24185,7 +24514,7 @@ def guide_ask(png, question, steps):
             if isinstance(move, dict) and move.get("say"):
                 add_usage("claude")
                 return move, "claude"
-        if provider == "claude" or not api_key:
+        if not gemini_spare():
             raise RuntimeError("Claude did not answer (" + " ".join((answer or problem).split())[-160:] + ")")
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))
     response = client.models.generate_content(
@@ -28564,6 +28893,12 @@ class AnswerBox:
             self.build_settings()  # "stop asking" changes a switch shown there
             return
         global spoken_job
+        if BARE_WORDS.fullmatch(bare_words(words)) and not auto_running and not self.chat_waiting and not role_on() and not ECHO["asked"] and "?" not in next(
+                (str(one["text"])[-300:] for one in reversed(self.chat_log) if one.get("kind") == "reply"), ""):
+            self.call_thinking = False  # a yes or no to nothing: a noise taken for a word, or said to somebody else
+            self.voice_hud("Okay.")
+            self.root.after(1500, lambda: self.listening or self.voice_hud())
+            return
         if CALL["on"] and not checked and (role_on() or quick_ask(words)) and not auto_running and not self.chat_waiting:
             self.call_thinking = True  # a plain question: try the quick answer before starting a whole job
             self.asked[CALL["id"]] = words
@@ -31526,8 +31861,6 @@ def main():
     if options["seen_version"] != APP_VERSION and not by_phone:  # (opened by the phone: no window, the news waits)
         if options["welcomed"]:  # an update, not a first start: one line on what is new
             threading.Timer(8.0, lambda: events.put(("pc_note", (f"Ace updated to {APP_VERSION}", WHATS_NEW)))).start()
-            if options["voice_reply"]:
-                threading.Timer(9.0, lambda: speak(f"I am back, on version {APP_VERSION}.")).start()
         options["seen_version"] = APP_VERSION
         save_settings()
     if options["tuned"] < 3:  # 5.24: open when Windows starts, switched on once; Settings, Startup turns it off

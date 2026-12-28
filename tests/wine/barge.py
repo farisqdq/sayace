@@ -50,14 +50,26 @@ ns["ctypes"] = CT()
 
 CALL, EAR, ECHO = ns["CALL"], ns["EAR"], ns["ECHO"]; o = ns["options"]; stop = {"n": 0}; ROOM = {"echo": 0.3}; played = []
 class WS:
+    """Windows' player as Microsoft describes it: a sound played the plain way blocks and cannot be ended by anybody; one played in
+    the background (SND_ASYNC) returns at once and is ended by PlaySound(None). ROOM["late"]: how late the speakers are."""
+    now, lock = None, threading.Lock()
     def __getattr__(s, n): return getattr(__import__("winsound"), n)
     def Beep(s, *a): time.sleep(.06)
     def PlaySound(s, path, flags):
-        if path is None: stop["n"] += 1; return
-        with wave.open(str(path)) as w: a = array.array("h", w.readframes(w.getnframes())); r = w.getframerate()
-        n = int(len(a) * 16000 / r); snd = array.array("h", (int(a[int(i * r / 16000)] * ROOM["echo"]) for i in range(n))); at = time.time() + .12; me = stop["n"]; entry = [at, snd]; mic.bits.append(entry); played.append(time.time())
-        while time.time() < at - .12 + n / 16000 and stop["n"] == me: time.sleep(.01)
-        if stop["n"] != me: entry[1] = snd[:max(0, int((time.time() - at) * 16000))]; played.append(-time.time())
+        late = ROOM.get("late", .12)
+        if path is None:
+            with s.lock:
+                stop["n"] += 1; one, s.now = s.now, None
+                if one and one[2] and time.time() < one[1]: one[0][1] = one[0][1][:max(0, int((time.time() + late - one[0][0]) * 16000))]; played.append(-time.time())
+            return
+        with s.lock:
+            if s.now and time.time() < s.now[1]:
+                if flags & 0x10: raise RuntimeError("Failed to play sound")  # SND_NOSTOP
+                if s.now[2]: s.now[0][1] = s.now[0][1][:max(0, int((time.time() + late - s.now[0][0]) * 16000))]
+            with wave.open(str(path)) as w: a = array.array("h", w.readframes(w.getnframes())); r = w.getframerate()
+            n = int(len(a) * 16000 / r); snd = array.array("h", (int(a[int(i * r / 16000)] * ROOM["echo"]) for i in range(n))); entry = [time.time() + late, snd]; mic.bits.append(entry); played.append(time.time())
+            s.now = (entry, time.time() + n / 16000, bool(flags & 1))
+        if not flags & 1: time.sleep(n / 16000)
 ns["winsound"] = WS()
 LONG = "Here is a fairly long answer about the weather. It will be cloudy in the morning, with some light rain before lunch. After that the sun comes out, and the evening should stay dry and warm for everyone."
 def steady(box):
