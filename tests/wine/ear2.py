@@ -5,7 +5,7 @@ src = open(os.environ.get("APP", r"Z:\home\user\sayace\screen_answer.pyw"), enco
 ns = {"__name__": "sa"}
 exec(compile(src, "screen_answer", "exec"), ns)
 ns["VOICE_FILE"].unlink(missing_ok=True)
-ns["extension_server"] = lambda: None
+ns["extension_server"] = lambda: None; ns["check_for_update"] = lambda announce: None  # (another version than the one that is out: trying it holds all up)
 ok = []
 def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good else "FAIL ") + name, extra if not good else "", flush=True)
 ns["launcher_watch"] = lambda: None; ns["wake_watch"] = lambda *a: None
