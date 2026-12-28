@@ -22,6 +22,7 @@ for node in ast.parse(SRC).body:
         exec(compile(ast.Module([node], []), "ace", "exec"), ns)
 Warm, Silent, LIVE = ns["ClaudeWarm"], ns["ClaudeSilent"], ns["LIVE"]
 Warm.QUIET = {k: v / 10 for k, v in Warm.QUIET.items()}; Warm.PATIENCE = 6.0
+MEMORY = {"free": 9.0}; ns["memory_free"] = lambda: MEMORY["free"]
 FAKE = tempfile.mkdtemp() + "/fake.py"
 open(FAKE, "w").write(r'''
 import json, sys, time
@@ -35,6 +36,9 @@ def answer(text, pause=0.0, size=40):
     ev(type="message_stop")
 if mode == "deaf": time.sleep(60)
 sys.stdin.read()
+if mode == "mute": sys.exit(1)
+if mode == "crawl": time.sleep(5); out({"type": "system", "subtype": "init"}); time.sleep(1); answer('{"action":"click","note":"slow PC","who":"crawl"}')
+if mode == "slow": time.sleep(2.2); out({"type": "system", "subtype": "init"}); answer('{"action":"click","note":"n","who":"slow"}')
 if mode == "old": print("Here is the answer: hello"); sys.exit()
 out({"type": "system", "subtype": "init"})
 if mode == "good": answer('{"action":"click","note":"I am clicking","who":"%s"}' % sys.argv[2])
@@ -121,6 +125,18 @@ r, e, asked, took, said = race("old")
 check("an old Claude Code: the other way is taken", r is None and e is None, (r, e))
 
 
+r, e, asked, took, said = race("mute")
+check("one that ends without a word, twice: the other way is taken at once", r is None and e is None and len(asked) == 2 and took < 1.5, (r, e, asked, took))
+r, e, asked, took, said = race("mute", "good")
+check("one that only broke off once: the next one answers", r and "click" in r["result"] and len(asked) == 2, (r, e, asked))
+r, e, asked, took, said = race("crawl", "hang")
+check("a slow PC: the first one is left to finish", r and "crawl" in r["result"] and took < 9, (r, e, asked, took))
+MEMORY["free"] = 0.8
+r, e, asked, took, said = race("slow", "hang")  # (it needs 2.2 to start: the usual limit is 1.5)
+MEMORY["free"] = 9.0
+check("short of memory: one at a time, and it gets the time it needs", r and "slow" in r["result"] and len(asked) == 1, (r, e, asked, took))
+
+
 def stop_soon(one): time.sleep(0.6); one.halt = lambda: True
 
 
@@ -151,7 +167,7 @@ def silent(ask, png): raise Silent("529 overloaded")
 def step(client):
     try: return ns["task_move"](client, None, b"", "Job: x")
     except Exception as e: return f"{type(e).__name__}: {e}"
-ns["claude_step_look"] = silent
+ns["claude_step_look"] = silent; ns["claude_warm_ok"] = lambda: True; ns["claude_step"] = types.SimpleNamespace(missed=0)
 told = step(client); check("Claude is silent and Gemini has no money: Claude's reason is given", "529 overloaded" in told and "spending" not in told and len(calls) == 1, told)
 told = step(client); check("and Gemini is not even asked the next time", "529 overloaded" in told and len(calls) == 1, (told, calls))
 ns["provider"] = "gemini"; told = step(client); check("somebody who chose Gemini is told about Gemini", told.startswith("Gone") and len(calls) == 2, (told, calls)); ns["provider"] = "auto"

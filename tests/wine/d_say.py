@@ -117,7 +117,9 @@ def drive():
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
         expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
                        "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
-                       "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think", "check my essay against the rubric": "Let me look at your screen"})
+                       "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think", "check my essay against the rubric": "Let me look at your screen",
+                       "help me plan my essay": "What's the essay about?", "test my microphone": "mic ok"})
+        ns["mic_test"] = lambda: "mic ok"  # (n_essay.py runs the real one)
         ns["app_go"] = lambda *a, **k: None  # (no real calendar here)
         phrases, began = [], time.time()
         for group, fits, phrase in ns["SAYINGS"]:

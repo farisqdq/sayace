@@ -78,5 +78,10 @@ give each group its own copy of the folder. `s_board5.py` needs a screen of 1920
 - `tests/unit/test_race.py`: a step of a job never waits for a Claude that says nothing (stand-in processes that hang, are busy, write for long).
 - `tests/wine/again.py`: loud and late speakers in a call. Ace must not hear itself, stop, and say the sentence again. The player there behaves
   the way Microsoft describes: a sound played the plain way cannot be ended.
-- `tests/wine/paste.py`: long text is pasted, and the clipboard gets back what it held.
+- `tests/wine/paste.py`: long text is pasted, and the clipboard gets back what it held: also with a program that reads it late, with two
+  pastes in a row, with a password manager's marks on it, and when the field reads the same afterwards.
+- `tests/unit/test_essay.py`, `tests/unit/test_mic.py` and `tests/wine/n_essay.py`: "help me plan my essay" (nothing in the outline that the student
+  did not say) and "test my microphone", typed, in a call and from the phone.
+- `tests/wine/barge.py` differs a little from run to run, as the sound does. Compare three runs of the new version with three of the last one,
+  side by side, before you believe a single failure or a single pass.
 - `tests/wine/first_ears.py` checks what 5.67 did with the first words after a start. 5.68 took that out again, so some of it fails now.

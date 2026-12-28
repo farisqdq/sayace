@@ -70,6 +70,9 @@ check("okay too", not own("okay"))
 check("its own question is not", own("send the email to sam shall i"))
 ns["echo_said"]("Sure, the answer is yes.")
 check("a yes it said itself is its own", own("yes"))
+ns["echo_said"]("Okay, I've left Roblox Studio alone and changed nothing. Tell me when you want me to go on.")
+check("its own words made out a little wrong are still its own", own("Next Roblox Studio alone and change."))
+for words in ("open the house in Roblox Studio again", "no change the door to red", "when can you go on with the door"): check(f"the user's are not: {words!r}", not own(words))
 ECHO["said"].clear(); ns["echo_said"]("word " * 300)
 check("a long part is remembered to its end", ECHO["said"][-1][0] > time.time() + 60)
 for words in ("do I have any new email", "do I have any homework", "what are the new messages in Slack"):
@@ -81,7 +84,7 @@ class Now:
     def __init__(s, target, args, daemon): s.go = lambda: target(*args)
     def start(s): s.go()
 more = load(["ECHO", "false_alarm", "go_on", "barge_in", "Spoken", "PLAYING", "play_sound", "over_echo", "HISS"], {"collections": collections, "threading": type("T", (), {"Thread": Now, "Lock": __import__("threading").Lock}), "time": time,
-             "reading_barged": lambda: None, "SPOKE": {"at": 0}, "ace_talking": lambda: True, "EAR": {"voice": 0}, "echo_now": lambda: 0.5, "echo_note": lambda path: None, "wav_seconds": lambda path: 0.4})
+             "reading_barged": lambda: None, "READING": {"on": False}, "SPOKE": {"at": 0}, "ace_talking": lambda: True, "EAR": {"voice": 0}, "echo_now": lambda: 0.5, "echo_note": lambda path: None, "wav_seconds": lambda path: 0.4})
 E2 = more["ECHO"]
 def speak(text, rest=False): again_said.append(text); E2.update(left=[], again=E2["again"] if rest else 0)
 more["speak"] = speak
@@ -96,9 +99,37 @@ class Win:
 E2["again"] = 0; cut(0.2); check("stopped at its beginning: that sentence is said again", again_said == ["One. Two."], again_said)
 again_said.clear(); cut(0.2); check("but only once in a reply", again_said == [], again_said)
 E2["again"] = 0; cut(0.7); check("one that was more than half said is not", again_said == ["Two."], again_said)
-check("each time makes it harder to stop, up to three times", 2.5 < E2["wary"] <= 3.0, E2["wary"])
-E2.update(gain=1000, twice=False, ratios=collections.deque(maxlen=60)); loud = more["over_echo"](2000, 20); E2["wary"] = 1.0; E2["gain"] = 1000
-check("then what would have stopped it before does not", not loud and more["over_echo"](2000, 20), loud)
+check("each time makes it harder to stop", 1.5 < E2["wary"] <= 1.6, E2["wary"])
+for _ in range(20): more["false_alarm"]()
+check("but never so hard that Ace is deaf to somebody talking over it", E2["wary"] <= 1.6, E2["wary"])
+fresh = load(["ECHO", "echo_fresh"], {"collections": collections}); F = fresh["ECHO"]; F["wary"] = 1.6
+fresh["echo_fresh"](True); check("the rest of a reply: as hard as before", F["wary"] == 1.6 and F["twice"] is True)
+for _ in range(3): fresh["echo_fresh"]()
+check("three replies later it is as it was", F["wary"] == 1.0, F["wary"])
+more["READING"]["on"] = True; E2["again"] = 0; again_said.clear()
+for _ in range(5): cut(0.2)
+check("a page being read out goes on after a second noise, and does not go round and round", len(again_said) == 3, again_said)
+more["READING"]["on"] = False; E2["again"] = 0; again_said.clear()
+one = more["Spoken"](); one.left, one.part = ["Two."], (time.time() - 7, 10.0); more["speaking"] = one; more["barge_in"](); more["false_alarm"]()
+check("a noise in the second half of the last sentence: nothing is said again, and that is noted", again_said == [] and E2["whole"], (again_said, E2["whole"]))
+asked = load(["ASKED_THEM"], {})["ASKED_THEM"]
+for words in ("I can send it now. Just say yes.", "Say okay and I'll start.", "Is that all?", "Tell me if you want the other one.", "Want me to book it"): check(f"asks for an answer: {words!r}", asked.search(words))
+for words in ("It's done.", "I saved the file.", "That should be all."): check(f"asks nothing: {words!r}", not asked.search(words))
+E2.update(gain=1000, twice=False, ratios=collections.deque(maxlen=60)); loud = more["over_echo"](1400, 20); E2["wary"] = 1.0; E2["gain"] = 1000
+check("then what would have stopped it before does not", not loud and more["over_echo"](1400, 20), loud)
+# how loud its own voice comes back: its louder words are not the user, somebody talking at the microphone is
+own_levels = [490, 972, 1202, 1441, 1843, 2196, 2459, 2607, 2986, 3078, 3202, 3475, 3499, 3522, 3592, 3674, 4508, 4624, 4700, 4735, 4932, 5008, 5111, 5157, 5248, 5429, 5595, 6049, 6268, 6303, 6553, 6689, 6876, 6924, 6962, 7240, 7438, 7536, 7856, 7944, 8147, 8311, 9187, 9308, 9460, 9751, 9829, 9958]
+E2.update(gain=None, wary=1.0, twice=False); E2["ratios"].clear(); more["echo_now"] = lambda: 1.0; import random as _r; _r.Random(4).shuffle(own_levels)
+taken = sum(more["over_echo"](level, 20) for level in own_levels * 4); check("its own louder words are not taken for the user", taken == 0, taken)
+check("somebody talking at the microphone is", more["over_echo"](15000, 20))
+for _ in range(12): more["over_echo"](14000 if _ % 2 else 3000, 20)
+check("a TV in the room does not push that up without end", more["over_echo"](18000, 20), E2["gain"])
+E2.update(gain=None); E2["ratios"].clear()
+for _ in range(40): more["over_echo"](0, 20)
+check("nothing comes back, as with headphones: any speech counts", E2["gain"] == 0 and more["over_echo"](4000, 20), E2["gain"])
+again_said.clear(); E2["again"] = 0; more["false_alarm"]()
+taken = sum(more["over_echo"](level, 20) for level in own_levels * 2); check("then the speakers are turned on: that is learned after one mistake, and not one for each reply", taken == 0, (taken, E2["gain"]))
+more["echo_now"] = lambda: 0.5
 one, win = more["Spoken"](), Win(); more["winsound"] = win; t0 = time.time(); more["play_sound"]("a.wav", one)
 check("a sentence is played in the background, which Windows can end, and waited for", win.asked[0][1] & win.SND_ASYNC and 0.4 <= time.time() - t0 < 0.6, (win.asked, time.time() - t0))
 one.kill(); check("stopping it ends the sound", win.asked[-1] == (None, 0), win.asked)
