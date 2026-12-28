@@ -8694,7 +8694,7 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.67: Ace hears the first \"Hey Ace\" right after it starts. In a call, or with \"Hey Ace\" on, talk over it at any "
+WHATS_NEW = ("New in 5.67: Ace hears the first \"Hey Ace\" right after it starts, and no longer goes deaf for a moment half a minute later. In a call, or with \"Hey Ace\" on, talk over it at any "
              "time, with headphones too, and it stops and listens. It no longer cuts itself off with loud speakers. If you were talking to somebody else, it carries on with "
              "its sentence. Say \"think harder\" or \"are you sure\" and the best model checks the last answer. Say \"check my essay "
              "against the rubric\" and Ace lists what a grader could mark down and where; you do the fixing.")
@@ -13540,8 +13540,9 @@ def update_now():
     try:
         with urllib.request.urlopen(UPDATE_URL + "?t=" + str(int(time.time())), timeout=12) as response:
             source = response.read().decode("utf-8")
-        compile(source, "update", "exec")
         published = re.search(r'^APP_VERSION = "([^"]+)"', source, re.M)
+        if not published or published.group(1) != APP_VERSION:
+            compile(source, "update", "exec")
     except Exception:
         report_failure("update", "downloading the update", "Ace's update could not be downloaded")
         return "I could not reach the update site. Check the internet and try again."
@@ -14369,6 +14370,9 @@ DRAFT_SIGNS = re.compile(
     r"\b(?:rubric|criteria|criterion|\d+ ?(?:pts?|points?|marks)|points? possible|due (?:date|on|by|:)|submit|turn(?:ed)? in|hand(?:ed)? in|proficient|exemplary|"
     r"(?:your|the) (?:essay|paper|report|draft|response|project|presentation|speech) (?:should|must|needs? to|will)|(?:must|should) (?:include|have|be|use|cite)|"
     r"at least (?:\d+|one|two|three|four|five|six) |word count|minimum of|no (?:more|less|fewer) than|(?:mla|apa|chicago) (?:format|style))", re.I)
+DRAFT_SURE = re.compile(
+    r"\b(?:rubric|criteria|\d+ ?(?:pts?|points?|marks)|points? possible|due (?:date|on|by|:)|proficient|exemplary|word count|(?:mla|apa|chicago) (?:format|style)|"
+    r"your (?:essay|paper|report|draft|response|project|presentation|speech|work)|(?:write|create|make|prepare) (?:a|an|your|one|two) )", re.I)
 DRAFT_FILE = re.compile(r"^\W*(.+?)(\.(?:docx|pptx|pdf|txt|md|rtf))?(?:  ?\[.*?\])?(?: [-\u2013] (?:compatibility mode|read-only|saved.*?|protected view|last saved.*?))*"
                         r" [-\u2013] (word|powerpoint|microsoft word|microsoft powerpoint|notepad|adobe acrobat.*|foxit.*)$", re.I)
 DOCS_SCRIPT = """(async () => {
@@ -14391,9 +14395,15 @@ DRAFT_ASK = (
 
 
 def draft_rules_like(name, text):
-    """How much this looks like an assignment or a rubric, and not like somebody's draft."""
-    found = {match.group().lower() for match in DRAFT_SIGNS.finditer(text[:30000])} if isinstance(text, str) else ()
-    return (4 if re.search(rf"\b{DRAFT_RULES}\b", re.sub(r"[_\-.]+", " ", name), re.I) else 0) + min(6, len(found))
+    """How much this looks like an assignment or a rubric (3 or more), and not like somebody's draft."""
+    named = bool(re.search(rf"\b{DRAFT_RULES}\b", re.sub(r"[_\-.]+", " ", name), re.I))
+    if not isinstance(text, str):
+        return 4 if named else 0
+    found = {match.group().lower() for match in DRAFT_SIGNS.finditer(text[:30000])}
+    size = len(text[:30000].split())
+    # An essay may say "should have" and "at least two" as well: it says so rarely, and never how many points something is worth.
+    signs = min(6, len(found)) if DRAFT_SURE.search(text[:30000]) and (size < 400 or len(found) / size > 0.006) else min(2, len(found))
+    return signs + (4 if named and (signs or size < 300) else 0)  # ("History assignment.docx" may well be the essay itself)
 
 
 DRAFT_KINDS = (".docx", ".pptx", ".txt", ".md", ".pdf")
@@ -14426,13 +14436,11 @@ def draft_copied():
     return None if private_clipboard() else ("what you copied", (clipboard_text() or "").strip())
 
 
-def draft_found(copied=False):
-    """Everything open that could be the draft or the assignment, as (name, words), the likeliest draft first: what was copied, the
-    file open in the chat, a Google Doc in front, the documents open in Word and the like, any other page in front, and tabs that
-    say they are the assignment."""
-    found, browser, page = [], None, None
-    if copied:
-        found.append(draft_copied())
+def draft_found(first=None, late=None):
+    """Everything open that could be the draft or the assignment, as (name, words), the likeliest draft first: the file open in the
+    chat, a Google Doc in front, the documents open in Word and the like, any other page in front, and tabs that say they are the
+    assignment. first, late: what was copied, which goes before all of it, or only before a page that is no document."""
+    found, browser, page = [first], None, None
     if ATTACHED["name"] and ATTACHED["text"].strip():
         found.append((Path(ATTACHED["name"]).name, ATTACHED["text"]))
     try:
@@ -14450,6 +14458,7 @@ def draft_found(copied=False):
         one = named and draft_file(named[1] + (named[2] or ""), exact=True)
         if one and one[0] not in [other[0] for other in found if other]:
             found.append(one)
+    found.append(late)
     if page and not page[2]:
         found.append(page[:2])
     try:
@@ -14472,7 +14481,7 @@ def draft_sort(found):
     rated = [(draft_rules_like(name, text), name, text) for name, text in found]
     rules = max((one for one in rated if one[0] >= 3), key=lambda one: one[0], default=None)
     texts = [one for one in rated if one is not rules and isinstance(one[2], str) and len(one[2]) >= 200]
-    mine = next((one for one in texts if one[0] < 3), None) or next((one for one in texts if rules and one[0] < rules[0] - 2), None) or next(
+    mine = next((one for one in texts if one[0] < 3), None) or next((one for one in texts if rules and one[0] < rules[0]), None) or next(
         (one for one in rated if one is not rules and not isinstance(one[2], str)), None)
     return mine and mine[1:], rules and rules[1:]
 
@@ -14575,8 +14584,9 @@ DRAFT_WANTS = {
     "both": "I can't see a draft or an assignment. Open one of them, or copy your draft, and say it again."}
 
 
-def draft_check(copied=False):
-    """Find both halves. Returns what to say; what it finds in them is said later."""
+def draft_check(copied=False, this=False):
+    """Find both halves. Returns what to say; what it finds in them is said later. copied: they said that the draft is what they
+    copied; this: "this rubric", also when it is in a photo that was asked about before."""
     phone = getattr(threading.current_thread(), "phone", None) is not None
     hidden = private_here()
     if hidden:
@@ -14585,13 +14595,18 @@ def draft_check(copied=False):
         return limit_line()
     if time.time() - DRAFT["at"] > 1800:
         DRAFT.update(mine=None, rules=None, clip=None)
-    found = draft_found(copied)
+    first = draft_copied() if copied else None
+    late, held = None, DRAFT["mine"]
     if not copied and DRAFT["clip"] is not None and user32.GetClipboardSequenceNumber() != DRAFT["clip"]:
-        found = [one for one in [draft_copied()] if one and len(one[1]) >= 40] + found  # they were asked to copy it, and have copied something since
-    photo = PORTAL["photo"] and time.time() - PORTAL["photo_at"] < 600 and (  # the paper the teacher handed out, once
-        PORTAL["photo_at"] > DRAFT["at"] or not DRAFT["rules"])
+        late = draft_copied()  # they were asked to copy it, and have copied something since
+        if late and held and held[0] == late[0]:  # the draft was copied last time: is this the same one, worked on since?
+            before, now = (set(text.lower().split()) for text in (held[1], late[1]))
+            first, late = late if len(before & now) > 0.5 * max(1, min(len(before), len(now))) and len(now) > 0.3 * len(before) else None, None
+    found = draft_found(first, late)
+    photo = PORTAL["photo"] and time.time() - PORTAL["photo_at"] < 600 and (this or not PORTAL["photo_used"]) and (  # the paper the teacher handed out
+        PORTAL["photo_at"] > DRAFT["at"] or not DRAFT["rules"]) and PORTAL["photo"]
     if photo or not (draft_sort(found)[1] or DRAFT["rules"]):
-        background_run(draft_look, found, copied, photo and PORTAL["photo"], phone)
+        background_run(draft_look, found, copied, photo, phone)
         return "Let me read your photo." if photo else "Let me look at your screen for the assignment."
     line, both = draft_pair(found, copied)
     if both:
@@ -14604,9 +14619,9 @@ def draft_look(stopped, found, copied, photo, phone):
     cannot read). Then the check goes on."""
     seen = None
     if photo:
-        PORTAL["photo_used"] = True
         words = look_text("Write down all the words in this picture, and nothing else. If there are none, reply NONE.", Path(photo).read_bytes())
         seen = ("your photo", words) if len(words) > 40 else None
+        PORTAL["photo_used"] = PORTAL["photo_used"] or bool(seen)
         found = [*found, seen] if seen else found
     if not stopped() and not (seen or draft_sort(found)[1] or DRAFT["rules"]):
         words = look_text("If this screen shows a school assignment, its instructions or a rubric, write down all the words of it, and nothing else. "
@@ -14660,7 +14675,7 @@ def draft_command(words):
     if not draft_asks(words):
         return None
     asked = DRAFT_CHECK.fullmatch(words)
-    return draft_check(copied=bool(asked and asked["copied"]))
+    return draft_check(copied=bool(asked and asked["copied"]), this=bool(re.search(r"\bthis \w+$", words)))
 
 
 # ----- "walk me through this": instructions read one step at a time, at the pace of whoever has their hands full -----
@@ -17007,10 +17022,18 @@ def check_for_update(announce):
             if announce:
                 events.put(("update_status", "Up to date"))
             return
-        compile(source, "update", "exec")
-        update_etag = etag
         published = re.search(r'^APP_VERSION = "([^"]+)"', source, re.M)
-        if published and published.group(1) != APP_VERSION:
+        if not published:
+            raise ValueError("there is no version in it")
+        if published.group(1) != APP_VERSION:
+            # Trying it out holds up everything else in Ace, the microphone too, for as long as it takes. (Up to 5.66 this was
+            # done half a minute after every start, new version or not, and a "Hey Ace" said just then was lost.)
+            until = time.time() + 600
+            while CALL["on"] and not announce and time.time() < until:
+                time.sleep(1)
+            compile(source, "update", "exec")
+        update_etag = etag
+        if published.group(1) != APP_VERSION:
             events.put(("update", published.group(1)))
         elif announce:
             events.put(("update_status", "Up to date"))

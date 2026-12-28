@@ -11,10 +11,10 @@ def check(name, good, extra=""):
 world = {"found": [], "ran": [], "clip": 1, "copied": "", "look": "NONE", "recent": {}, "said": [], "hidden": "", "claude": (0, "")}
 class user32:
     GetClipboardSequenceNumber = staticmethod(lambda: world["clip"])
-ns = load(["DRAFT", "DRAFT_WORK", "DRAFT_RULES", "DRAFT_CHECK", "DRAFT_AGAIN", "DRAFT_SIGNS", "DRAFT_FILE", "DRAFT_ASK", "draft_rules_like", "draft_sort", "draft_facts", "draft_read", "draft_said",
+ns = load(["DRAFT", "DRAFT_WORK", "DRAFT_RULES", "DRAFT_CHECK", "DRAFT_AGAIN", "DRAFT_SIGNS", "DRAFT_SURE", "DRAFT_FILE", "DRAFT_ASK", "draft_rules_like", "draft_sort", "draft_facts", "draft_read", "draft_said",
            "draft_work", "draft_check", "draft_command", "draft_copied", "draft_asks", "draft_look", "draft_pair", "DRAFT_WANTS", "DRAFT_KINDS", "draft_file"],
           {"private_here": lambda: world["hidden"], "private_says": lambda h: f"{h} is private", "limited": lambda: False, "limit_line": lambda *a: "limit", "api_key": "", "provider": "claude",
-           "draft_found": lambda copied=False: ([("what you copied", world["copied"])] if copied else []) + list(world["found"]), "user32": user32, "PORTAL": {"photo": "", "photo_at": 0.0, "photo_used": False}, "hunt_may_read": lambda p: "secret" not in str(p),
+           "draft_found": lambda first=None, late=None: [one for one in [first, *world["found"], late] if one and len(one[1]) >= 40] if not any(isinstance(o[1], Path) for o in world["found"]) else list(world["found"]), "user32": user32, "PORTAL": {"photo": "", "photo_at": 0.0, "photo_used": False}, "hunt_may_read": lambda p: "secret" not in str(p),
            "look_text": lambda ask, png: world["look"], "capture_png": lambda m: (b"", 0), "monitor_under_mouse": lambda: 0, "find_recent": lambda n, exact=False, follow=False: world["recent"].get(n),
            "file_words": lambda p: Path(p).read_text(), "background_run": lambda f, *a: world["ran"].append((f, a)), "box_say": lambda *a, **k: world["said"].append((a, k)), "log_error": lambda *a: None,
            "why_failed": lambda e, w, asked=False: "could not read it", "find_claude": lambda: "claude", "DATA_DIR": Path(os.environ.get("TMPDIR", "/tmp")) / "draft-test", "options": {"claude_model": "sonnet"},
@@ -43,6 +43,11 @@ mine, rules = sort([("page", ESSAY[:150]), ("Unit.pdf", Path("u.pdf")), ("Essay.
 check("an unread PDF does not go before a real text", mine and mine[0] == "Essay.docx" and rules is None, mine)
 mine, rules = sort([("Essay Rubric.pdf", Path("r.pdf")), ("Essay.docx", ESSAY)])
 check("a PDF is told by its name", mine and rules and rules[0] == "Essay Rubric.pdf" and mine[0] == "Essay.docx")
+SHOULD = "People should have a say in this, and at least eight of ten must be heard. Schools should use uniforms, and they must have no more than one rule about it. Students turned in their phones. " * 4
+check("a persuasive essay is a draft", sort([("Uniforms.docx", SHOULD)]) == (("Uniforms.docx", SHOULD), None), ns["draft_rules_like"]("Uniforms.docx", SHOULD))
+check("   also with the rubric next to it", [one and one[0] for one in sort([("Uniforms.docx", SHOULD), ("English 10", RULES)])] == ["Uniforms.docx", "English 10"])
+LONG = ESSAY.replace("Works Cited", "She said the criteria must be met.\n\nWorks Cited"); check("an essay called an assignment is still the essay", [one and one[0] for one in sort([("History assignment.docx", "The war began in 1914 and it changed Europe. " * 60), ("Unit 2", RULES)])] == ["History assignment.docx", "Unit 2"])
+check("one word of it does not make an essay the rubric", sort([("Essay.docx", LONG)])[1] is None)
 check("only a draft", sort([("Essay.docx", ESSAY)]) == (("Essay.docx", ESSAY), None))
 check("only the assignment", sort([("x", RULES)]) == (None, ("x", RULES)))
 facts = ns["draft_facts"](ESSAY)
@@ -72,7 +77,7 @@ def go(words):
     for work, args in list(world["ran"]): work(lambda: False, *args)
     return " | ".join([first] + [one[0][0] for one in world["said"]])
 def fresh(**now):
-    DRAFT.update(mine=None, rules=None, at=0.0, clip=None); world.update(found=[], look="NONE", copied="", recent={}, claude=(0, answer)); world.update(now); ns["PORTAL"].update(photo="", photo_at=0.0)
+    DRAFT.update(mine=None, rules=None, at=0.0, clip=None); world.update(found=[], look="NONE", copied="", recent={}, claude=(0, answer)); world.update(now); ns["PORTAL"].update(photo="", photo_at=0.0, photo_used=False)
     world["prompt"] = ""
 fresh(found=[("Essay.docx", ESSAY)])
 check("other words are left alone", run("open spotify") is None and run("check it again") is None)
@@ -113,6 +118,16 @@ check("a photo is the assignment, also a plain one", "Let me read your photo." i
 world["look"] = 1 / 1; said = go("check it again"); check("it is read once", "against your photo" in said and "read your photo" not in said, said)
 fresh(look="Write one page about your summer. " * 8); ns["PORTAL"].update(photo=str(photo), photo_at=time.time())
 check("only a photo", "I have the assignment, your photo" in go("check my essay against the rubric"))
+fresh(found=[("Essay.docx", ESSAY)], look="RECEIPT. Milk 2.99. Bread 3.49. Total 6.48. Thank you for shopping."); ns["PORTAL"].update(photo=str(photo), photo_at=time.time(), photo_used=True)
+said = go("check my essay against the rubric"); check("a photo that was about something else is left alone", "photo" not in said.split("|")[0] and "Essay.docx against" not in said, said)
+ns["look_text"] = lambda ask, png: "Write one page about your summer, and what you liked best about it."
+said = go("check my essay against this rubric"); check("unless they say this one", "Essay.docx against your photo" in said, said); ns["look_text"] = lambda ask, png: world["look"]; ns["PORTAL"]["photo_used"] = False
+# what was copied since
+MESSAGE = "Hey, did you hear what happened to Sam yesterday? It was so sad and I do not want anyone else to know about it, so please keep it to yourself. " * 3
+fresh(found=[("Rubric", RULES)]); go("check my essay against the rubric"); world.update(copied=MESSAGE, found=[("Essay.docx", ESSAY), ("Rubric", RULES)]); world["clip"] += 1
+said = go("check it again"); check("the open draft goes before something copied", "Essay.docx against Rubric" in said and "Sam" not in world["prompt"], said)
+fresh(found=[("Rubric", RULES)], copied=ESSAY); go("check what i copied against the rubric"); world["copied"] = MESSAGE; world["clip"] += 1
+said = go("check it again"); check("something else copied after that is not the draft", "Sam" not in world["prompt"] and "The Giver" in world["prompt"], said)
 # PDFs: what they are is only clear once they are read
 texts = {"Unit 3.pdf": RULES, "Essay.pdf": ESSAY, "Source.pdf": "Apples are red because of anthocyanin. " * 20}
 ns["file_words"] = lambda p: texts[Path(p).name]
