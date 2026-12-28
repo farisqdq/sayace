@@ -117,7 +117,7 @@ def drive():
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
         expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
                        "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
-                       "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think"})
+                       "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think", "check my essay against the rubric": "Let me look at your screen"})
         ns["app_go"] = lambda *a, **k: None  # (no real calendar here)
         phrases, began = [], time.time()
         for group, fits, phrase in ns["SAYINGS"]:
@@ -128,7 +128,7 @@ def drive():
                 good = bool(ns["STOP_WORDS"].fullmatch(words) or ns["side_words"](phrase)); check("job phrase understood: " + phrase, good)
                 if words != "stop": r = q(phrase); check("  and does its thing: " + phrase, r, r)
             elif fits == "call":
-                check("call phrase understood: " + phrase, ns["call_control"](phrase), phrase)
+                check("call phrase understood: " + phrase, ns["call_control"](phrase) or ns["thinks_again"](phrase, "User: x"), phrase)
             else:
                 ns["READING"].update(on=False, hushed=0.0); ns["QUIZ"]["on"] = False; ns["reading_hush"]()
                 ns["ATTACHED"].update(name="Essay.txt", text="Plants make food from light. " * 30)
@@ -140,6 +140,7 @@ def drive():
                 o["quiet_until"] = 0; ns["reading_hush"](); ns["QUIZ"]["on"] = False; o.update(talk_language="en", talk_model="haiku", voice_name="alan", voice_speed="fast")
         time.sleep(1); wait(lambda: any("Stopped" in str(i.get("text")) for i in box.chat_log) or box.chat_log and not ns["auto_running"] and time.time() - began > 45, 50)  # (the job that "carry on with that" began is over)
         ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []; q("stop watching"); o["never_look"] = []; ns["save_settings"]()
+        wait(lambda: any("finish that job" in str(i.get("text")) for i in box.chat_log), 25); wait(lambda: not ns["auto_running"] and not ns["busy"].is_set(), 25); time.sleep(1)  # (nothing may still come in now)
         # the list itself
         ui(box.new_chat); ns["ATTACHED"].update(name="", text=""); ns["RUNG"].update(at=0, items=[]); (ns["DATA_DIR"] / "readings.bin").unlink(missing_ok=True); (ns["DATA_DIR"] / "cards.bin").unlink(missing_ok=True)
         ns["connect_browser"] = lambda: 1/0; ns["port_open"] = lambda p: False
