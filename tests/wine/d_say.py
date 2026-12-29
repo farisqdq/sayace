@@ -102,7 +102,7 @@ def drive():
                   "open the microphone setting": "Settings", "quiet for an hour": "Quiet until", "turn the volume up": "Volume up", "lock my computer": "Locked",
                   "how much space do I have": "disk ok", "what did I copy earlier": "copied since", "translate this screen": "Some words",
                   "remember that my class starts at 9": "remember", "what do you remember": "class starts", "check yourself": "all ok",
-                  "read the whole page": "Reading ", "cite this page": "cited", "call this page my class site": "Open my class site",
+                  "read the whole page": "Reading ", "cite this page": "cited", "take notes on this video": "browser I work in", "call this page my class site": "Open my class site",
                   "read this file to me": "Reading ", "close the file": "Closed", "send my essay to my phone": "sending essay",
                   "carry on reading": "Carrying on", "go back a bit": "Going back", "how many cards are due": "due today",
                   "snooze": "remind you again", "snooze for an hour": "1 hour", "remind me again in 5 minutes": "5 minutes",

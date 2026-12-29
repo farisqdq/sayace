@@ -17,7 +17,8 @@ class fake:
 class lib: request, error = fake, urllib.error
 class events: put = staticmethod(told.append)
 def compile_(source, *a): tried.append(time.time()); return builtins.compile(source, *a)
-ns = load(["check_for_update", "update_now"], {"urllib": lib, "events": events, "compile": compile_, "CALL": CALL, "APP_VERSION": "5.0", "UPDATE_URL": "https://x.example/a.txt", "update_etag": None, "auto_running": False,
+NOTE, WAITS, ASKED = {"now": None}, {"number": ""}, []
+ns = load(["check_for_update", "update_now"], {"urllib": lib, "events": events, "compile": compile_, "CALL": CALL, "APP_VERSION": "5.0", "UPDATE_URL": "https://x.example/a.txt", "update_etag": None, "auto_running": False, "version_note": lambda: NOTE["now"], "VERSION_WAITS": WAITS,
                                 "report_failure": lambda *a: failed.append(a)})
 def run(text, announce=False):
     tried.clear(); told.clear(); failed.clear(); page["text"] = text; ns["check_for_update"](announce)
@@ -26,6 +27,9 @@ run('APP_VERSION = "5.0"\n', True); check("   and is said to be up to date when 
 run('APP_VERSION = "5.1"\n'); check("a new one is, and is told", len(tried) == 1 and told == [("update", "5.1")], (tried, told))
 run('APP_VERSION = "5.1"\nx = (\n'); check("a broken one is not taken", tried and not told and failed, (told, failed))
 run("<html>sorry</html>"); check("a page that is no program is not taken", not told and failed, (told, failed))
+NOTE["now"] = {"left": ["5.1"], "use": "5.0"}; run('APP_VERSION = "5.1"\n'); check("the one they went back from is not offered again", not told and not tried and not failed, told)
+run('APP_VERSION = "5.1"\n', True); check("   only when they ask", told == [("update", "5.1")], told); run('APP_VERSION = "5.2"\n'); check("   and a newer one is", told == [("update", "5.2")], told); NOTE["now"] = None
+check("which one is on the site is remembered, for going back past it", WAITS["number"] == "5.2", WAITS)
 CALL["on"] = True; threading.Timer(1.2, lambda: CALL.update(on=False)).start(); began = time.time(); run('APP_VERSION = "5.1"\n')
 check("in a call it waits until the call is over", tried and tried[0] - began > 1 and told, (tried and tried[0] - began, told))
 tried.clear(); page["text"] = 'APP_VERSION = "5.0"\n'; check("asked for, up to date", "up to date" in ns["update_now"]() and not tried)
