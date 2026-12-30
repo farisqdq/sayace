@@ -10,6 +10,7 @@ body = [n for n in tree.body if a < n.lineno <= b]
 ns = {"re": re, "json": json, "os": os, "time": time, "threading": threading, "Path": Path, "DATA_DIR": Path(here), "options": {}, "events": queue.Queue(),
       "hide_secrets": lambda t: t, "did": lambda *a: None, "limited": lambda: False, "plan_limit": lambda t: False, "today_line": lambda: time.strftime("%A %d %B %Y"),
       "why_failed": lambda e, *a, **k: "failed " + str(e)[:200], "CALL": {"on": False}, "auto_running": False}
+ns.setdefault("guest_on", lambda: False)
 exec(compile(ast.Module(body=body, type_ignores=[]), "ace", "exec"), ns)
 config = {"mcpServers": {k: {"command": sys.executable, "args": [beside + "/t_real_server.py", k, here + "/called.txt"]} for k in ("calendar", "slack")}}
 Path("mcp.json").write_text(json.dumps(config))

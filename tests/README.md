@@ -20,7 +20,7 @@ drivers expect a rig at `/opt/ace-rig`:
 at the same time, or more than three in all: the voice tests are timed, and a busy machine makes them fail for no reason.
 
 `pages/video/check.py` lets the real Chromium read the captions of its own test pages, one for each way a page can offer them (needs ffmpeg).
-`wine/video.sh PREFIX DISPLAY` does the same through the whole app, and `wine/o_back.py` goes back a version for real, restart and all.
+`wine/video.sh PREFIX DISPLAY` does the same through the whole app, and `wine/o_back.py` goes back a version for real, restart and all. `wine/p_guest.py` is guest mode: PART=0 then PART=1 on the same prefix (the second is Ace started again), and PART=2 on its own.
 
 `reports/` tests the problem reports. The first three need no Windows, only node, Playwright and Python; a stand-in keeps the
 reports in memory, so nothing reaches the real site.

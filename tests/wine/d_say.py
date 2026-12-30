@@ -129,6 +129,7 @@ def drive():
             if fits == "job":
                 good = bool(ns["STOP_WORDS"].fullmatch(words) or ns["side_words"](phrase)); check("job phrase understood: " + phrase, good)
                 if words != "stop": r = q(phrase); check("  and does its thing: " + phrase, r, r)
+            elif phrase == "guest mode": check("understood: " + phrase, ns["GUEST_ON"].fullmatch(words))  # (p_guest.py turns it on for real)
             elif fits == "call":
                 check("call phrase understood: " + phrase, ns["call_control"](phrase) or ns["thinks_again"](phrase, "User: x"), phrase)
             else:

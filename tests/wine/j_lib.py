@@ -62,7 +62,9 @@ def start(drive):
     Box.__init__ = init
     def run():
         try:
-            time.sleep(2.5); box = boxes[0]
+            time.sleep(2.5); end = time.time() + 30
+            while not boxes and time.time() < end: time.sleep(.2)  # (slow on a machine that was just started)
+            time.sleep(.5); box = boxes[0]
             ns["options"].update(voice_reply=False, wake=False, safe=False, follow_up=False, quiet_until=0, my_voice=False, local_model="", never_look=[])
             drive(box)
         except Exception:

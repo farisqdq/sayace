@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.70"  # raise this with every published change
+APP_VERSION = "5.71"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -283,6 +283,7 @@ options = {
     "typed": True,             # auto-answer: also fill in typed answers and dropdowns
     "speak": False,            # read each answer aloud
     "welcomed": False,         # the first-run welcome has been shown
+    "guest": False,            # guest mode: only questions are answered, and what is the user's stays away until their PIN
     "background": False,       # auto-answer works inside the background browser, leaving the mouse free
     "blur": False,             # frost what is behind the co-work window (Windows 10 and 11)
     "start_menu": True,        # keep a Start menu shortcut, so Windows search finds the app
@@ -4798,6 +4799,8 @@ def voice_forget():
 
 def voice_learn(look, seconds):
     """Remember the voice after five longer things said by one and the same person, and go on refining it."""
+    if guest_on():
+        return
     if VOICE["mine"] is None:
         VOICE["samples"].append(look)
         samples = VOICE["samples"] = VOICE["samples"][-12:]
@@ -4850,7 +4853,7 @@ def only_mine(sound, who="now", opening=False, name=False, soft=0.0):
     said, which is short, so it has to be clearly another voice to be turned away. soft: how much more like theirs the voice has
     to be, because it is quieter than they usually are."""
     engine = voice_engine()
-    if engine is None:
+    if engine is None or guest_on() and who == "now":  # (a guest is listened to like anybody)
         return sound
     known = [one for one in ((VOICE["mine"], VOICE["now"], *VOICE["last"]) if who == "now" else (VOICE["phone"],)) if one]
     try:
@@ -4953,7 +4956,7 @@ def voice_doubt(sound):
     engine = voice_engine()
     try:
         held = loud_part(sound)
-        if engine and VOICE["mine"] and len(held) > 44800:
+        if engine and VOICE["mine"] and len(held) > 44800 and not guest_on():
             VOICE["doubt"] = VOICE.get("doubt", 0) + 1 if voice_likeness(VOICE["mine"], engine.look(held[:192000])) < 0.12 else 0
             if VOICE["doubt"] >= 3:
                 now = VOICE["now"]
@@ -6082,7 +6085,7 @@ def talk_question(words, context, spoken=True):
     model, asked = talk_model_for(words)
     if thinks_again(words, context):
         model, asked = "opus", f"{words}\n{THINK_ASK}"
-    return model, (role_words() + walk_words() + (talk_rule() if spoken else "") + f"Date:{today_line()}\n{facts_text()}" + recall_note_for(asked, context)
+    return model, (guest_note() + role_words() + walk_words() + (talk_rule() if spoken else "") + f"Date:{today_line()}\n{facts_text()}" + recall_note_for(asked, context)
                    + (f"The conversation so far:\n{context}\n" if context else "") + f"The user says: {asked}")
 
 
@@ -6356,6 +6359,8 @@ def recall(words, context=""):
 
 def recall_note_for(words, context):
     """What the quick answer is told about earlier chats, or "" when the question has nothing to do with them."""
+    if guest_on():
+        return ""
     try:
         found, looked = recall(words, context)
     except Exception:
@@ -6480,6 +6485,8 @@ def background_run(work, *args):
 
 def box_say(text, shown=None, voice=False, phone=False):
     """Worker thread: put a reply in the chat, and say it when it was asked for aloud."""
+    if guest_on():
+        return guest_later("say", (shown or text,))
     def show(box):
         box.chat_say(shown or text)
         if CALL["on"]:
@@ -7392,7 +7399,7 @@ def call_answer_now(words, context, call):
         answer = ""
     wanted = LANG_REPLY.match(answer)
     if wanted:  # they asked, in whatever language, to talk in another one
-        answer = switch_language(wanted[1].lower(), call == "phone")
+        answer = GUEST_ONLY if guest_on() else switch_language(wanted[1].lower(), call == "phone")
     if role_on():
         answer = answer or ("" if DOING.search(words) and not limited() else "Sorry, say that again?" if not limited() else "")
         role_heard(words, answer)
@@ -8900,9 +8907,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.70: with a lesson video open in the browser I work in, say \"take notes on this video\". Ace reads its captions and makes a Word file "
-             "with the minute next to each point. Then ask \"where did they explain osmosis\" and say \"take me there\" to play it from that minute. A video "
-             "without captions can't be done. And from the next update on, say \"go back to the last version\" if one makes something worse.")
+WHATS_NEW = ("New in 5.71: say \"guest mode\" when somebody else uses your PC. Your chats, notes, facts and sign-ins are put away, and Ace only answers "
+             "questions and changes the volume or music. The first time you pick a PIN, and that PIN ends it. You can also say \"guest mode off\" on your "
+             "phone. Reminders and jobs wait until you're back. It keeps people out of Ace, not out of the rest of the PC.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -10291,7 +10298,7 @@ SAYINGS = [
     ("About me", "", "remember that my class starts at 9"), ("About me", "", "what do you remember"),
     ("About me", "", "check yourself"), ("This PC", "", "test my microphone"),
     ("Privacy", "", "never look at this app"), ("Privacy", "", "never look at chase.com"),
-    ("Privacy", "", "what do you never look at"),
+    ("Privacy", "", "what do you never look at"), ("Privacy", "", "guest mode"),
     ("Ask", "", "use Opus"), ("Ask", "", "find the chat about the essay"), ("Ask", "", "what's on my calendar today"),
 ]
 # asked while a job runs, these are answered beside it and not handed to the job
@@ -10408,7 +10415,7 @@ def suggest_tick(box):
         QUIZ["on"] = False
     if essay_mine() and now - ESSAY["at"] > ESSAY_WAIT:
         QUIZ["on"] = False
-    if now < SUGGEST["due"]:
+    if now < SUGGEST["due"] or guest_on():
         return
     SUGGEST["due"] = now + 60
     if (not options["suggest"] or now - options["suggested_at"] < 3 * 86400 or now - box.started < 300 or auto_running
@@ -11686,8 +11693,8 @@ def watch_announce(box, message, title):
 
 
 def watch_news():
-    """Tell what is waiting to be told. In quiet time it goes on waiting, as a reminder does."""
-    if quiet_now():
+    """Tell what is waiting to be told. In quiet time and guest mode it goes on waiting, as a reminder does."""
+    if quiet_now() or guest_on():
         return
     with WATCH_LOCK:
         watches = load_watches()
@@ -12841,7 +12848,7 @@ def restore_ask(box):
 def backup_due(box):
     """Once a month at most, a word in the chat when there is no recent backup and there is something to lose."""
     now = time.time()
-    if now - box.started < 300 or now - options["backup_made"] < BACKUP_EVERY or now - options["backup_said"] < BACKUP_EVERY:
+    if guest_on() or now - box.started < 300 or now - options["backup_made"] < BACKUP_EVERY or now - options["backup_said"] < BACKUP_EVERY:
         return
     if busy.is_set() or auto_running or CALL["on"] or box.chat_waiting or quiet_now():
         return
@@ -13677,7 +13684,7 @@ def save_facts(facts):
 
 def facts_text():
     """The remembered facts as lines for a prompt ("" when there are none)."""
-    facts = load_facts()
+    facts = [] if guest_on() else load_facts()
     return ("About the user (they asked you to remember these; use them when they help, and to fill in forms):\n"
             + "\n".join(f"- {fact}" for fact in facts) + "\n") if facts else ""
 
@@ -14711,6 +14718,8 @@ def idle_seconds():
 
 def note_missed(text):
     """Something was just said or shown. If the user is away from the PC it is kept, to be told on their return."""
+    if guest_on():
+        return
     try:
         if (MISSED["away"] or GAME["on"] or idle_seconds() > AWAY_AFTER) and not PORTAL["inside"]:
             MISSED["list"].append((time.time(), " ".join(str(text).split())[:200]))
@@ -16334,10 +16343,400 @@ def wants_restart(said):
     return bool(RESTART_WORDS.fullmatch(" ".join(re.sub(r"[^a-z ]", " ", said.lower()).split())))
 
 
+# ----- guest mode: somebody else at this PC may ask questions, and nothing of the owner's is shown, used or done -----
+
+GUEST_FILE = DATA_DIR / "guest.bin"  # the PIN that ends it, as a salted hash, and the wrong tries; kept encrypted
+# ok: replies meant for the guest. asked: what the guest asked. later: what came for the owner meanwhile. chat: the owner's
+# conversation ("" when it was empty, None when Ace was started again since). due: how many reminders wait. forgot: when "Forgot it" was pressed; locked: Windows was locked since.
+GUEST = {"ok": collections.deque(maxlen=40), "asked": [], "later": [], "chat": None, "due": 0,
+         "forgot": 0.0, "locked": False, "window": None}
+GUEST_WAITS = DATA_DIR / "guest_waits.bin"  # what Ace had to say to the owner meanwhile, kept encrypted
+GUEST_LOCK = threading.Lock()
+GUEST_ON = re.compile(r"(?:(?:turn on|switch on|start|enter|go into|go to|switch to|put on|use|enable|activate) )?(?:the )?gue(?:st|ss|ssed) mode(?: on)?")
+GUEST_OFF = re.compile(r"(?:turn off|switch off|end|stop|leave|exit|quit|close|get out of|disable|deactivate) (?:the )?gue(?:st|ss|ssed) mode|"
+                       r"(?:turn |switch )?(?:the )?gue(?:st|ss|ssed) mode (?:off|over|done)")  # ("guess": how it is misheard)
+GUEST_DO = re.compile(  # the few things a guest can have done
+    r"(?:volume|sound) (?:up|down)(?: \d{1,3})?|(?:turn|make) (?:it|the volume|the sound|the music) (?:up|down|louder|quieter)|"
+    r"louder|quieter|turn (?:up|down) (?:the )?(?:volume|sound|music)|(?:mute|unmute)(?: the (?:volume|sound|audio|computer|pc))?|"
+    r"(?:(?:set|turn|put) )?(?:the )?(?:volume|sound) (?:to|at) \d{1,3}(?: percent)?|"
+    r"(?:pause|resume|play|stop|skip) (?:the |this )?(?:music|song|track|video)|(?:next|previous|skip this|last) (?:song|track)")
+GUEST_ONLY = ("In guest mode I only answer questions, from what I know. I can't look things up or do things for you, apart from the volume "
+              "and the music.")
+GUEST_HELLO = "Guest mode is on. Ask me anything. Your chats are put away, and nothing said now is kept."
+GUEST_REFUSED = ("ask", "auto", "guide", "rebind", "toggle_submit", "cycle_delay", "toggle_notch")  # keys and tray rows
+GUEST_LATER = ("beside", "board", "record_window", "pc_note", "crash_note", "watch_done", "backup_done", "photo_here", "photo_answer",
+               "selection_done", "selection_none", "deck_done", "quick_said", "quick_done", "chat_quick", "chat_pass", "phone_quick",
+               "side_done", "point_done", "tv_found")  # for the owner: shown when guest mode is over
+
+
+def guest_on():
+    return options["guest"]
+
+
+def guest_note():
+    """What the model is told with a guest's question."""
+    return ("You are talking with a guest on somebody else's PC. You know nothing about the owner and have nothing of theirs: if the "
+            "guest asks about the owner or their things, say those are put away in guest mode. You can only answer questions "
+            "here. Never reply with JOB: when they ask you to do something, say that guest mode only answers questions, and when "
+            "it needs something recent, say what you know and that it may be out of date.\n") if guest_on() else ""
+
+
+def guest_later(kind, payload):
+    """Something came for the owner while a guest is here: kept until guest mode is over. Words also outlast a restart."""
+    if kind == "say":
+        try:
+            with GUEST_LOCK:
+                kept_save(GUEST_WAITS, kept_load(GUEST_WAITS, "what waited")[-99:] + [{"say": [str(payload[0]), *payload[1:]]}])
+            return
+        except OSError:
+            log_error("keeping what waits")
+    if len(GUEST["later"]) < 200:
+        GUEST["later"].append((kind, payload))
+
+
+def guest_no(box):
+    """Is this closed to a guest? Then they are told so."""
+    if not guest_on():
+        return False
+    hud_trouble(box, "That's closed in guest mode.", 4)
+    return True
+
+
+def guest_event(box, kind, payload):
+    """Window thread: True when this event is not for now, because a guest is here."""
+    if not guest_on():
+        return False
+    if kind in GUEST_REFUSED:
+        guest_no(box)
+    elif kind == "phone_point":
+        portal_tell(t="note", text="Guest mode is on at your PC. Say guest mode off, then tap it again.")
+    elif kind in GUEST_LATER:
+        guest_later(kind, payload)
+    else:
+        return False
+    return True
+
+
+def guest_pin_right(pin):
+    """"" when this is the PIN, else what to tell them. Five wrong in a row make it wait, longer each time."""
+    rec = (kept_load(GUEST_FILE, "the guest PIN") or [{}])[0]
+    if not rec.get("pin"):
+        return "I can't read your PIN any more. Press Forgot it."
+    wait = rec.get("until", 0) - time.time()
+    if wait > 0:
+        return f"Too many wrong tries. Wait {time_words(wait)}."
+    right = hmac.compare_digest(pin_hash(pin, rec["salt"]), rec["pin"])
+    wrong = rec["wrong"] = 0 if right else rec.get("wrong", 0) + 1
+    if wrong and wrong % 5 == 0:
+        rec["until"] = time.time() + min(3600, 60 * 2 ** (wrong // 5 - 1))
+    try:
+        kept_save(GUEST_FILE, [rec])
+    except OSError:
+        log_error("counting a wrong PIN")
+    return "" if right else f"Too many wrong tries. Wait {time_words(rec['until'] - time.time())}." if wrong % 5 == 0 else "That's not it."
+
+
+def guest_reply(box, text, how="chat", aloud=False, asked=""):
+    """Say something about guest mode itself, the way they were talking."""
+    GUEST["ok"].append(text)
+    if asked:
+        box.chat_log.append({"kind": "you", "text": asked})
+    box.chat_say(text)
+    if how == "phone":
+        if aloud:
+            phone_speak(text)
+    elif how == "voice":
+        box.call_note, CALL["active"] = text[:160], time.time()
+        box.voice_hud(text)
+        box.root.after(5000, lambda: box.listening or box.voice_hud())
+        if options["voice_reply"]:
+            threading.Thread(target=speak, args=(text,), daemon=True).start()
+        box.root.after(1200, box.listen_after)
+    elif not box.side_open:  # (asked for in Settings)
+        hud_trouble(box, text, 6)
+
+
+def guest_start(box, how="chat", aloud=False, asked=""):
+    """Put the owner's things away and take only questions. With no PIN yet, one is picked first."""
+    if auto_running or busy.is_set() or box.chat_waiting:
+        return guest_reply(box, "I'm in the middle of something. Say stop, or wait until it's done, then say guest mode again.", how, aloud, asked)
+    if not GUEST_FILE.exists():
+        if how == "phone":
+            return guest_reply(box, "Guest mode needs a PIN first. Set one at your PC, in Settings, Co-work, Guest PIN.", how, aloud, asked)
+        guest_panel(box, new=True, then=lambda: guest_start(box, how))
+        return guest_reply(box, "Pick a PIN in the box on your screen. You need it to end guest mode.", how, aloud, asked)
+    box.close_settings()
+    box.save_chat()
+    GUEST.update(chat=box.chat_id or "", due=0, forgot=0.0, locked=False)
+    GUEST["asked"].clear()
+    guest_close()  # (a box for picking the PIN that was left open is not for the guest)
+    for entry, hint in ((box.chat_entry, box.CHAT_HINT), (box.entry, box.entry_hint)):  # what was half typed
+        entry.delete(0, "end")
+        entry.insert(0, hint)
+        entry.configure(fg=MUTED)
+    LESSON_OFFER.clear()
+    LESSON_WIPE["at"] = 0.0
+    board_camera_question_close()
+    box.new_chat()
+    options["guest"] = True
+    save_settings()
+    # Whatever was going on ends here, so that none of it is carried on with the guest.
+    READBACK["words"] = ROLE["text"] = ""
+    PORTAL["photo"] = PORTAL["point"] = None
+    QUIZ["on"] = box.dictating = False
+    reading_hush()
+    if walk_on():
+        walk_stop()
+    board_close(job=True)
+    box.stop_guide()
+    box.close_quick()
+    for name in ("never_window", "pair_window"):
+        window = getattr(box, name, None)
+        setattr(box, name, None)
+        if window:
+            window.destroy()
+    VOICE.update(now=None, last=[], weak=False)
+    try:
+        if speaking is not None:
+            speaking.kill()
+    except Exception:
+        pass
+    if box.list_open:
+        box.list_open = False
+        box.chat_list.pack_forget()
+        box.size_side(box.side.winfo_x() + px(box.LIST_WIDTH), box.side.winfo_y(), box.side.winfo_height())
+    box.set_text("Guest mode\n", "head")
+    if notch_mode and box.root.winfo_viewable():
+        box.collapse(by_hand=True)
+    elif not notch_mode:
+        box.root.withdraw()
+    box.open_chat(wanted=True)
+    guest_reply(box, GUEST_HELLO, how, aloud)
+
+
+def guest_end(box, how="chat", aloud=False):
+    """The owner is back: the guest's talk goes, and the owner's chat and what waited for them come back."""
+    if not guest_on():
+        return
+    box.new_chat()  # (nothing of it was saved)
+    options["guest"] = False
+    save_settings()
+    with GUEST_LOCK:
+        kept = [("say", item["say"]) for item in kept_load(GUEST_WAITS, "what waited")]
+        GUEST_WAITS.unlink(missing_ok=True)
+    kept, GUEST["later"] = kept + GUEST["later"], []
+    due, GUEST["due"] = GUEST["due"], 0
+    GUEST.update(forgot=0.0, locked=False)
+    VOICE.update(now=None, last=[], weak=False)
+    guest_close()
+    path = CHATS_DIR / f"{GUEST['chat']}.json" if GUEST["chat"] else None
+    if path and path.exists():
+        box.open_saved(path)
+    elif GUEST["chat"] is None:  # Ace was started again meanwhile
+        box.load_last_chat()
+    GUEST["chat"] = None
+    for kind, payload in kept:
+        if kind == "say":
+            box.chat_say(*payload)
+        else:
+            events.put((kind, payload))
+    box.build_settings()
+    box.show_chat()
+    line = "Guest mode is off, and your things are back." + (" Some of what I had for you waited, it's in the chat." if kept else
+                                                              " Your reminders ring now." if due else "")
+    portal_tell(t="say" if how == "phone" else "note", text=line)
+    if how == "phone" and aloud:
+        phone_speak(line)
+    box.voice_hud(line)
+    box.root.after(5000, lambda: box.listening or box.voice_hud())
+
+
+def guest_takes(box, words, how, aloud=False):
+    """What was typed ("chat"), said ("voice") or sent from the phone ("phone"). True when it was about guest mode, or came from
+    a guest: it is dealt with here then, and goes nowhere else."""
+    plain = re.sub(r"( please| now| for (me|us))+$", "", said_words(words))
+    if not guest_on():
+        if GUEST_ON.fullmatch(plain):
+            guest_start(box, how, aloud, words)
+        elif GUEST_OFF.fullmatch(plain):
+            guest_reply(box, "Guest mode isn't on.", how, aloud, words)
+        else:
+            return False
+        return True
+    if GUEST_OFF.fullmatch(plain):
+        if how == "phone":  # (that phone was let in by the owner, with a PIN of its own)
+            guest_end(box, how, aloud)
+        else:
+            guest_panel(box)
+            guest_reply(box, "Type your PIN in the box on the screen.", how, aloud, words)
+    elif GUEST_ON.fullmatch(plain):
+        guest_reply(box, "Guest mode is on already.", how, aloud, words)
+    elif re.fullmatch(NEW_CHAT, plain):
+        box.new_chat()
+        guest_reply(box, "New chat. Go ahead.", how, aloud)
+    elif STOP_WORDS.fullmatch(plain):
+        try:
+            if speaking is not None:
+                speaking.kill()
+        except Exception:
+            pass
+        PHONE_VOICE["turn"] += 1
+    else:
+        guest_ask(box, words, how, aloud)
+    return True
+
+
+def guest_ask(box, words, how, aloud=False):
+    """Window thread: a guest's question goes to the quick answer, which is told nothing about the owner."""
+    context = box.chat_context()
+    if how == "phone":
+        call = "phone"
+        if aloud:
+            words = box.asked["phone"] = box.joined("phone", words)
+    elif how == "voice" and CALL["on"]:
+        call, box.call_thinking = CALL["id"], True
+        box.asked[call] = words
+    else:
+        call, box.voice_job = "chat", how == "voice"
+        box.chat_log.append({"kind": "you", "text": words})
+        box.open_chat(wanted=True)
+    GUEST["asked"].append(words)
+
+    def work():
+        try:
+            reply = quick_command(words) if guest_may(words) else instant_answer(words)
+        except Exception:
+            log_error("a guest's request")
+            reply = None
+        if not reply:
+            return call_answer(words, context, call)
+        if call == "phone":
+            phone_speak(reply)
+        events.put(("call_answer", (call, words, reply)))
+    threading.Thread(target=work, daemon=True).start()
+
+
+def guest_may(said):
+    """Is this one of the few things that are done for a guest as well?"""
+    return bool(GUEST_DO.fullmatch(re.sub(r"( please| now| for (me|us))+$", "", said_words(said))))
+
+
+def guest_answer(box, call, words, answer):
+    """The answer to a question has come. Returns what to show of it, or None when it is not for whoever is here now."""
+    if words not in GUEST["asked"]:
+        if guest_on() and answer:  # the owner asked it, just before guest mode
+            guest_later("say", (f"You asked: {words}\n{answer}",))
+        return None if guest_on() else answer
+    GUEST["asked"].remove(words)
+    if not guest_on():
+        return None
+    if not answer:
+        answer = GUEST_ONLY
+        if call == "phone":
+            phone_speak(answer)
+    GUEST["ok"].append(answer)
+    return answer
+
+
+def guest_tick(box):
+    """Once a second while it is on. After "Forgot it", locking Windows and signing in again shows that it is the owner."""
+    if not GUEST["forgot"]:
+        return
+    if pc_locked():
+        GUEST["locked"] = True
+    elif GUEST["locked"]:
+        GUEST_FILE.unlink(missing_ok=True)  # a new one is picked next time
+        guest_end(box)
+    elif time.time() - GUEST["forgot"] > 300:
+        GUEST["forgot"] = 0.0
+
+
+def guest_close():
+    window, GUEST["window"] = GUEST["window"], None
+    if window:
+        window.destroy()
+
+
+def guest_panel(box, new=False, then=None):
+    """The small window for the PIN: picking one (new), or typing it to end guest mode."""
+    guest_close()
+    window = GUEST["window"] = box.floating(1.0)
+    tk.Label(window, text="Pick a guest PIN" if new else "End guest mode", font=box.fonts["label"], bg=BLACK, fg=WHITE).pack(
+        padx=px(24), pady=(px(16), px(2)))
+    note = tk.Label(window, text="4 to 8 digits. You type it to end guest mode." if new else "Type your PIN.", font=box.fonts["small"], bg=BLACK,
+                    fg=MUTED, wraplength=px(300))
+    note.pack(padx=px(24), pady=(0, px(8)))
+    fields = []
+    for words in ("PIN", "Once more") if new else ("PIN",):
+        row = tk.Frame(window, bg=BLACK)
+        row.pack(padx=px(24), pady=px(3), fill="x")
+        tk.Label(row, text=words, font=box.fonts["small"], bg=BLACK, fg=MUTED, width=10, anchor="w").pack(side="left")
+        field = tk.Entry(row, font=box.fonts["label"], bg=CHIP, fg=WHITE, insertbackground=WHITE, relief="flat", bd=0, show=chr(0x2022),
+                         highlightthickness=px(5), highlightbackground=CHIP, highlightcolor=CHIP, width=12)
+        field.pack(side="left", fill="x", expand=True)
+        fields.append(field)
+
+    def tell(words):
+        note.configure(text=words, fg=BAD)
+        for field in fields:
+            field.delete(0, "end")
+        fields[0].focus_force()
+        window.update_idletasks()
+        box.rounded(window)
+
+    def done(_event=None):
+        pin = fields[0].get().strip()
+        if not new:
+            wrong = guest_pin_right(pin)
+            return tell(wrong) if wrong else guest_end(box)
+        if not re.fullmatch(r"[0-9]{4,8}", pin):
+            return tell("It has to be 4 to 8 digits.")
+        if fields[1].get().strip() != pin:
+            return tell("Those two are not the same. Type it again.")
+        salt = os.urandom(16).hex()
+        try:
+            kept_save(GUEST_FILE, [{"salt": salt, "pin": pin_hash(pin, salt), "wrong": 0}])
+        except Exception as problem:
+            log_error("keeping the guest PIN")
+            return tell(why_failed(problem, "keep that PIN"))
+        guest_close()
+        box.build_settings()
+        if then:
+            return then()
+        hud_trouble(box, "PIN set. Say guest mode when somebody else uses your PC.", 5)
+
+    def forgot():
+        GUEST.update(forgot=time.time(), locked=False)
+        tell("Say guest mode off on your phone. Or lock Windows now (Windows key and L) and sign back in within 5 minutes: then I "
+             "know it's you.")
+    fields[0].bind("<Return>", (lambda _: fields[1].focus_force()) if new else done)
+    fields[-1].bind("<Return>", done)
+    for field in fields:
+        field.bind("<Escape>", lambda _: guest_close())
+    row = tk.Frame(window, bg=BLACK)
+    row.pack(padx=px(20), pady=(px(8), px(16)))
+    box.chip(row, done, "Set it" if new else "End guest mode").pack(side="left", padx=px(4))
+    if not new:
+        box.chip(row, forgot, "Forgot it", MUTED).pack(side="left", padx=px(4))
+    box.chip(row, guest_close, "Cancel", MUTED).pack(side="left", padx=px(4))
+    window.update_idletasks()
+    left, top, right, bottom = home_screen()
+    x, y = (left + right - window.winfo_reqwidth()) // 2, (top + bottom - window.winfo_reqheight()) // 2
+    beside = box.side.winfo_x() - window.winfo_reqwidth() - px(16)
+    if box.side_open and left <= beside < x:  # next to the chat: on top of it the two would look like one
+        x = beside
+    window.geometry(f"+{x}+{y}")
+    box.rounded(window)
+    window.lift()
+    fields[0].focus_force()
+
+
 def quick_command(said):
     """Simple spoken commands done at once, with no AI in between: volume, music keys, locking the PC,
     opening an app by name, and switching the asking on or off. Returns what to say back, or None when
     the words are not one of these (the request then goes to Co-work as usual)."""
+    if guest_on() and not guest_may(said):
+        return GUEST_ONLY
     words = " ".join(re.sub(r"[^a-z0-9+ ]", " ", said.lower().replace("'", "").replace(chr(0x2019), "")).split())
     words = re.sub(r"^((hey|okay|ok|yo) )?ace ", "", words)
     words = re.sub(r"^(hey |yo |please |can you |could you |would you |will you |go ahead and |just )+", "", words)
@@ -20187,6 +20586,8 @@ def job_resume(box):
     rec = job_load()
     if not rec:
         return
+    if guest_on():
+        return guest_later("record_window", job_resume)
     if busy.is_set() or auto_running:
         return box.chat_say("I'm busy with something else. Say carry on when that's done.")
     JOBKEEP["resume"], JOBKEEP["soon"] = rec, None
@@ -27791,6 +28192,8 @@ def ace_state(box):
 def pill_words(box, title):
     """What the pill says, as (words, colour): the state when there is one, else the title it was given."""
     word, colour, detail = ace_state(box)
+    if guest_on() and not word:
+        return "Guest mode", SOFT
     if not word or box.expanded and title and word in ("Muted", "Not listening", "Claude is out"):
         return title, SOFT
     if word == "Not listening":
@@ -28348,6 +28751,8 @@ class AnswerBox:
 
     def open_setup(self):
         """Show the Claude setup screen."""
+        if guest_no(self):
+            return
         self.expanded = True
         self.view = "setup"
         self.set_title(self.view_title())
@@ -28538,6 +28943,8 @@ class AnswerBox:
 
     def open_quick(self, near=None):
         """The "show me" hotkey: a small box to ask in, right where the mouse is."""
+        if guest_no(self):
+            return
         if busy.is_set() or self.rebinding:
             return None if self.rebinding else hud_trouble(self, STILL_BUSY, 4)
         if getattr(self, "guide", None):
@@ -28570,7 +28977,7 @@ class AnswerBox:
         self.quick = None
 
     def start_guide(self, question):
-        if not question:
+        if not question or guest_no(self):
             return
         if not api_key and not (provider != "gemini" and find_claude()):
             self.close_quick()
@@ -28751,6 +29158,7 @@ class AnswerBox:
             "plans": self.chip(self.chat_row, lambda: self.flip_panel("plans"), "Scheduled"),
             "back": self.chip(self.chat_row, lambda: (self.hide_chat(pill=False), self.show()), "Back to answers"),
         }
+        self.chat_chips["guest"] = self.chip(self.chat_row, lambda: guest_panel(self), "End guest mode")
         self.chat_chips["lesson"] = self.chip(self.chat_row, lambda: lesson_yes(self), "Yes, remember it")
         self.chip(self.chat_row, self.hide_chat, "Hide").pack(side="right")  # the job carries on
         self.chat_text = tk.Text(self.chat, wrap="word", bg=BLACK, fg=SOFT, font=self.fonts["body"], relief="flat",
@@ -28783,7 +29191,10 @@ class AnswerBox:
                 page.tag_delete(tag)
         if self.chat_panel:
             return self.show_panel()
-        if not self.chat_log:
+        if not self.chat_log and guest_on():
+            say("end", "What do you want to know?\n", "ask")
+            say("end", "This is guest mode: I answer questions and keep nothing of what you ask.\n", "next")
+        elif not self.chat_log:
             folder = work_folder()
             say("end", "What do you need?\n", "ask")
             say("end", "Just say it like you'd say it to a friend. I'll tell you what I'm doing as I go, and I'll check with "
@@ -28852,6 +29263,8 @@ class AnswerBox:
             names = ["allow", "all", "stop"] if run and run.get("confirm") and run["confirm"][1] else ["allow", "stop"]
         elif auto_running or (busy.is_set() and self.deck_to_chat):
             names = ["stop"] if auto_running else []
+        elif guest_on():
+            names = (["new"] if self.chat_log else []) + ["guest"]
         else:
             names = (["new"] if self.chat_log else []) + ["chats", "plans", "back"]
         for number, name in enumerate(names):
@@ -28923,6 +29336,8 @@ class AnswerBox:
 
     def toggle_chat_list(self):
         """The sidebar button: slide the list of chats in or out at the left of the chat."""
+        if guest_no(self):
+            return
         chat_x, y, height = self.side.winfo_x() + (px(self.LIST_WIDTH) if self.list_open else 0), self.side.winfo_y(), \
             self.side.winfo_height()
         self.list_open = not self.list_open
@@ -29031,12 +29446,12 @@ class AnswerBox:
 
     def show_title(self):
         """The window bar says which chat this is (its title, once it has one)."""
-        words = self.chat_title or "Co-work"
+        words = "Guest mode" if guest_on() else self.chat_title or "Co-work"
         self.side_title.configure(text=words if len(words) <= 34 else words[:32].rstrip() + chr(0x2026))
 
     def rename_chat(self):
         """Double-click on the title: give this chat a name of your own."""
-        if not self.chat_log:
+        if not self.chat_log or guest_on():
             return
         typed = simpledialog.askstring("Ace", "Name this chat:", initialvalue=self.chat_title or "", parent=self.side)
         typed = " ".join((typed or "").split())[:48]
@@ -29266,6 +29681,8 @@ class AnswerBox:
             self.root.after(9000 if failed else 2500, lambda: self.listening or self.voice_hud())
             return
         words = nameless(words)
+        if guest_takes(self, words, "voice"):
+            return
         if READBACK["words"] and self.answer_back(words):
             return
         if study_heard(self, words):
@@ -29385,6 +29802,8 @@ class AnswerBox:
     def connect_phone(self):
         """Settings, Connect a phone: show a code for a phone to scan. The code is the permission: the first phone
         that scans it and picks a PIN is in, the code is dead from then on, and this PC says which phone it was."""
+        if guest_no(self):
+            return
         if getattr(self, "pair_window", None):
             return self.pair_window.lift()
         if not options["portal"]:
@@ -29498,6 +29917,8 @@ class AnswerBox:
             return
         if aloud:
             REPORTER["mic"] = True  # (said into the phone)
+        if guest_takes(self, words, "phone", aloud):
+            return
         plain = " ".join(re.sub(r"[^a-z ]", " ", words.lower().replace("'", "")).split())
         if private_off_matches(words):  # something is taken off the never look list at the PC only
             self.chat_log.append({"kind": "you", "text": words})
@@ -29772,10 +30193,17 @@ class AnswerBox:
     def call_answered(self, call, words, answer, tries=0):
         """The quick answer came back (or none did, and the words become a job)."""
         if (call, words) in self.dropped:
+            if words in GUEST["asked"]:
+                GUEST["asked"].remove(words)
             return self.dropped.remove((call, words))
         if call == CALL["id"] and user_talking() and tries < 100:  # they are going on: that belongs to it
             return self.root.after(100, self.call_answered, call, words, answer, tries + 1)
         self.asked.pop(call, None)
+        if guest_on() or GUEST["asked"]:
+            answer = guest_answer(self, call, words, answer)
+            if answer is None:
+                self.call_thinking = False
+                return
         if call == "phone":
             if not answer:
                 return self.phone_job(words)
@@ -30007,6 +30435,8 @@ class AnswerBox:
 
     def chat_say(self, text, who=None, bad=False):
         """Add a reply from Co-work to the conversation."""
+        if guest_on() and text not in GUEST["ok"]:  # not for the guest: it is here when the owner is back
+            return guest_later("say", (text, who, bad))
         self.chat_log.append({"kind": "reply", "text": text, "who": who, "bad": bad})
         note_missed(text)
         portal_tell(t="say", text=str(text)[:6000])
@@ -30017,7 +30447,7 @@ class AnswerBox:
     # ----- saved chats: each conversation is a small file, so it is still there after a restart
 
     def save_chat(self):
-        if not self.chat_log:
+        if not self.chat_log or guest_on():
             return
         try:
             CHATS_DIR.mkdir(parents=True, exist_ok=True)
@@ -30035,6 +30465,8 @@ class AnswerBox:
                 hud_trouble(self, why_failed(sys.exc_info()[1], "save this chat"))
 
     def saved_chats(self):
+        if guest_on():
+            return []
         try:
             found = []
             for path in CHATS_DIR.glob("*.json"):
@@ -30049,6 +30481,8 @@ class AnswerBox:
 
     def open_saved(self, path, data=None):
         """Bring back a saved conversation. A job that was running when it was saved shows as ended."""
+        if guest_no(self):
+            return
         if busy.is_set():
             return hud_trouble(self, STILL_BUSY, 4)
         try:
@@ -30077,6 +30511,8 @@ class AnswerBox:
             self.open_saved(*chats[0])
 
     def flip_panel(self, name):
+        if guest_no(self):
+            return
         self.chat_panel = None if self.chat_panel == name else name
         self.show_chat()
 
@@ -30155,7 +30591,7 @@ class AnswerBox:
                 self.root.attributes("-topmost", True)
             if provider != "gemini" and claude_warm_ok():
                 threading.Thread(target=claude_hot.refill, args=(HOT_MODEL,), daemon=True).start()
-            line = missed_line().replace("While you were away:", "While you were in the game:")
+            line = "" if guest_on() else missed_line().replace("While you were away:", "While you were in the game:")
             if line:
                 self.voice_hud(line)
                 self.root.after(12000, lambda: self.listening or self.voice_hud())
@@ -30164,7 +30600,7 @@ class AnswerBox:
         """Once a second: notice the user going away and coming back, and on their return say in one line what was said
         while they were out. Ace's own clicks and keys during a job are not them coming back."""
         touched = last_input()
-        if auto_running or busy.is_set():
+        if auto_running or busy.is_set() or guest_on():
             self.own_input = touched
             return
         if idle_seconds() > AWAY_AFTER:
@@ -30180,6 +30616,8 @@ class AnswerBox:
 
     def watch_limit(self):
         """Once a second: when the Claude plan that had run out is back, say so once, with the job that was waiting."""
+        if guest_on():
+            return guest_tick(self)
         if LIMIT["until"] and time.time() > LIMIT["until"] and LIMIT["told"]:
             job = LIMIT["job"]
             LIMIT.update(until=0.0, check=0.0, told=0.0, job="")
@@ -30192,6 +30630,11 @@ class AnswerBox:
         due = [item for item in options["reminders"] if item["at"] <= time.time()]
         if not due or quiet_now():
             return  # (during quiet time they wait, and ring together when it ends)
+        if guest_on():  # they wait here too, and a guest does not see what they say
+            if len(due) > GUEST["due"]:
+                GUEST["due"] = len(due)
+                hud_trouble(self, "A reminder is waiting. It shows when guest mode is over.")
+            return
         options["reminders"] = [item for item in options["reminders"] if item["at"] > time.time()]
         save_settings()
         rang(due)
@@ -30209,7 +30652,7 @@ class AnswerBox:
 
     def run_schedules(self):
         """Start a scheduled job that is due today and has not run yet today, if nothing else is going on."""
-        if busy.is_set() or auto_running or self.rebinding or self.chat_waiting:
+        if guest_on() or busy.is_set() or auto_running or self.rebinding or self.chat_waiting:
             return
         today, now = time.strftime("%Y-%m-%d"), time.strftime("%H:%M")
         weekday = time.localtime().tm_wday < 5
@@ -30264,6 +30707,8 @@ class AnswerBox:
 
     def pick_file(self):
         """Let the user choose a file to ask about; its text then goes with every request until it is closed."""
+        if guest_no(self):
+            return
         path = filedialog.askopenfilename(parent=self.side if self.side_open else self.root, title="Pick a file to ask about")
         if not path:
             return self.chat_say("No file picked.")
@@ -30291,6 +30736,8 @@ class AnswerBox:
             screen_read_stop()  # a new request
         if not passed and not queued:
             self.chat_entry.delete(0, "end")
+        if guest_takes(self, text, "chat"):
+            return
         if busy.is_set() and not auto_running or auto_running and auto_stop.is_set() or auto_running and self.job_over():
             # something else (an answer, a file being written, a job that is just ending) is in progress
             return self.next_up.append(("again", passed)) if passed else self.up_next("typed", text)
@@ -30417,7 +30864,7 @@ class AnswerBox:
 
     def do_next(self):
         """Many times a second: is something waiting, and is nothing in its way any more?"""
-        if not self.next_up or busy.is_set() or auto_running or self.chat_waiting or self.rebinding or self.call_thinking:
+        if guest_on() or not self.next_up or busy.is_set() or auto_running or self.chat_waiting or self.rebinding or self.call_thinking:
             return
         how, words = self.next_up.pop(0)
         if how == "press":
@@ -30431,6 +30878,8 @@ class AnswerBox:
 
     def start_create(self, request):
         """Make slides or a document from the chat."""
+        if guest_no(self):
+            return
         if not api_key and not (provider != "gemini" and find_claude()):
             return self.chat_say(trouble("Claude isn't set up on this PC yet.", SIGN_IN_HELP), bad=True)
         try:
@@ -30452,6 +30901,8 @@ class AnswerBox:
         the job was started some other way (the hotkey). needs_page: the job is about a web page, so
         with no browser connected one is opened for the user instead of starting."""
         global auto_running, browser
+        if guest_on():  # the owner's: it starts when they are back
+            return guest_later("beside", lambda box: box.start_task(task, hand_in_freely, context, said, shown, needs_page))
         if busy.is_set() or self.rebinding or auto_running:
             if said:  # the user's own words: kept, and done as soon as this is over
                 self.next_up.append(("again", task))
@@ -30530,7 +30981,7 @@ class AnswerBox:
         if mark == self.clip_seen:
             return
         first, self.clip_seen = self.clip_seen is None, mark
-        if first or mark == PASTED["number"]:  # (the second: a text of a job's, on its way into a field)
+        if first or guest_on() or mark == PASTED["number"]:  # (the second: a text of a job's, on its way into a field)
             return  # whatever was there before Ace started is not Ace's to keep
         if private_clipboard():
             return  # copied in a private window: not read, not kept
@@ -31160,6 +31611,9 @@ class AnswerBox:
             self.cross_job = self.root.after(18 if step < down else 24, self.crossfade, change, step + 1)
 
     def expand(self, focus=True):
+        if guest_on():
+            self.need_leave = True
+            return self.open_chat(wanted=True) if focus else None  # (not for pointing at it, only for a click)
         was_open = self.expanded and self.root.winfo_viewable()
         self.expanded = True
         self.left_at = None
@@ -31271,6 +31725,8 @@ class AnswerBox:
             self.root.withdraw()
 
     def show(self):
+        if guest_on():  # the answers and settings behind the pill are the owner's: a guest has the chat
+            return self.open_chat(wanted=True)
         if notch_mode:
             if not self.pinned:
                 self.notch_rect = monitor_under_mouse()
@@ -31382,6 +31838,8 @@ class AnswerBox:
 
     def open_settings(self):
         """Show the settings screen in place of the answer."""
+        if guest_no(self):
+            return
         self.usage_label.configure(text=usage_line())
         self.expanded = True
         self.view = "settings"
@@ -31940,6 +32398,11 @@ class AnswerBox:
                  "mouse for a split second.")
         row("Never look at", str(len(options["never_look"])) if options["never_look"] else "None", lambda: never_panel(self),
             hint="Apps and sites, such as your bank, that Ace never sees, reads or clicks in.")
+        row("Guest mode", "Turn on", lambda: guest_start(self),
+            hint="For when somebody else uses this PC. Your chats, notes, facts and sign-ins are put away and Ace only answers "
+                 "questions, until you type your PIN. It keeps people out of Ace, not out of the rest of the PC.")
+        row("Guest PIN", "Change" if GUEST_FILE.exists() else "Set", lambda: guest_panel(self, new=True),
+            hint="4 to 8 digits. If you forget it, locking Windows and signing back in works too, so have a password on Windows.")
         tab("TV")
         row("Samsung TV", (options["tv"].get("name") or "Connected")[:24] if options["tv"].get("ip") else "Find",
             lambda: (self.close_settings(), self.find_tv()),
@@ -32071,6 +32534,8 @@ class AnswerBox:
             threading.Thread(target=check_for_update, args=(True,), daemon=True).start()
 
     def begin_rebind(self, name="ask"):
+        if guest_no(self):
+            return
         if busy.is_set():
             return hud_trouble(self, STILL_BUSY, 4)
         self.set_capture(name)
@@ -32148,6 +32613,8 @@ class AnswerBox:
             self.resize_job = self.root.after(90, self.fit)
 
     def start_ask(self):
+        if guest_no(self):
+            return
         if auto_running:  # pressing the hotkey while it is typing or auto-answering stops it
             if auto_stop.is_set() and ("press", "") not in self.next_up:
                 self.next_up.append(("press", ""))  # pressed again while it is stopping: an answer is wanted
@@ -32224,6 +32691,8 @@ class AnswerBox:
     def start_auto(self):
         """Start an auto run, or stop the one in progress."""
         global auto_running
+        if guest_no(self):
+            return
         if auto_running:
             self.stop_task()
             return
@@ -32362,6 +32831,8 @@ class AnswerBox:
         self.root.after(15 if self.waiting else 50, self.poll)
 
     def handle(self, kind, payload):
+        if guest_event(self, kind, payload):
+            return
         if kind in ("ask", "auto", "guide", "talk", "summon"):  # a hotkey: a new request
             screen_read_stop()
         global auto_submit, click_delay, notch_mode, auto_running, browser, spoken_job

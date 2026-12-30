@@ -15,6 +15,7 @@ ns = {"re": re, "json": json, "os": os, "time": time, "threading": threading, "P
       "options": {"talk_model": "haiku", "claude_model": "sonnet", "connected_apps": True, "safe": False, "apps_told": []},
       "events": queue.Queue(), "hide_secrets": lambda t: t, "save_settings": lambda: None, "log_error": lambda w: print("   error", w),
       "claude_talk_ready": lambda: None, "provider": "auto", "find_claude": lambda: "claude", "CALL": {"on": False}, "did": lambda *a: None}
+ns.setdefault("guest_on", lambda: False)
 exec(compile(ast.Module(body=body, type_ignores=[]), "ace", "exec"), ns)
 ok = []
 def check(name, good, extra=""):
