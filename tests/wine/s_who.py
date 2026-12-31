@@ -25,7 +25,7 @@ ns["genai"] = kinds.SimpleNamespace(Client=lambda **k: kinds.SimpleNamespace(mod
 ns["api_key"] = "made-up"; ns["provider"] = "auto"
 ns["speak"] = lambda text, *a, **k: SAID.append(text); ns["phone_speak"] = lambda *a, **k: None; ns["buzz"] = lambda *a, **k: None
 tell = ns["portal_tell"]; ns["portal_tell"] = lambda **k: PHONE.append(k)
-LOG = ns["DATA_DIR"] / "error.log"
+LOG = ns["DATA_DIR"] / "error.log"; OLD = LOG.stat().st_size if LOG.exists() else 0  # (other tests leave theirs in it)
 
 def drive(box):
     o = ns["options"]; o.update(wake=False, voice_reply=False, suggest=False, quiet_until=0, guest=False, local_model="", talk_model="haiku", talk_language="en", room=True, calls=True, never_look=[], job_ears=False)
@@ -84,6 +84,6 @@ def drive(box):
     ns["claude_step_look"] = lambda ask, png: replies.pop(0); ns["claude_look"] = lambda *a, **k: (0, "The page says there is no internet connection.", "")
     ui(lambda: box.start_task("tidy my list of three fruits")); wait(lambda: last().get("text") == "Ready.", 60)
     check("Claude replied without a step: that is the reason given", last().get("by") == "Gemini did 1 of the 2 steps. Claude's answer couldn't be used.", last())
-    text = LOG.read_text(encoding="utf-8", errors="replace") if LOG.exists() else ""
-    check("nothing new went wrong", not re.search(r"NameError|AttributeError|UnboundLocalError|KeyError|TclError", text[-20000:]), text[-1500:])
+    text = LOG.read_bytes()[OLD:].decode("utf-8", "replace") if LOG.exists() else ""
+    check("nothing new went wrong", not re.search(r"NameError|AttributeError|UnboundLocalError|KeyError|TclError", text), text[-1500:])
 start(drive)

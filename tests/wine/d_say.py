@@ -116,7 +116,7 @@ def drive():
             now = time.time() + 2
             ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
-        expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on",
+        expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on", "who answered that": "did.",
                        "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
                        "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think", "check my essay against the rubric": "Let me look at your screen",
                        "help me plan my essay": "What's the essay about?", "test my microphone": "mic ok"})
