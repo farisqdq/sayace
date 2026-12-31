@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.72"  # raise this with every published change
+APP_VERSION = "5.73"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -6241,6 +6241,103 @@ def talk_gemini(prompt, piece):
     return text.strip()
 
 
+# ---- Who answered: when Gemini had to step in for Claude, one small line under the reply says so and why, and
+# "who answered that" or "why did Gemini answer" says it aloud.
+STOOD = threading.local()  # .why: the reason Claude gave this thread no answer, when Gemini did it instead ("" otherwise);
+#                             .local: the user's own model on this PC gave it
+STAND_IN = {}  # a reply Gemini wrote for Claude -> that line, until the chat shows it
+ANSWERED = {"who": "", "why": "", "last": None}  # who wrote the newest answer; last: (when, why) Gemini last stepped in
+
+
+def stood(problem=None):
+    """Remember, for the answer this thread is getting now, that Gemini gives it and what went wrong with Claude.
+    With nothing said it was not a stand-in: Claude did it, or Gemini is what was picked."""
+    STOOD.why, STOOD.local = stand_why(problem) if problem is not None and provider != "gemini" and find_claude() else "", False
+
+
+def stand_why(problem):
+    """Why Claude did not answer, in a few words."""
+    low = (f"{type(problem).__name__}: {problem}" if isinstance(problem, BaseException) else str(problem)).lower()
+    if limited():
+        return limit_line(False).rstrip(".")
+    if re.search(r"not logged in|please run /login|invalid api key|authentication_error|oauth token|(?:not|isn.t) signed in", low):
+        return "Claude isn't signed in (Settings, AI)"
+    if re.search(r"overloaded|\b529\b|\b503\b|internal server error|very busy", low):
+        return "Claude was too busy"
+    if re.search(r"timed? ?out|timeoutexpired|no reply within|took too long", low):
+        return "Claude took too long"
+    if re.search(r"internet|econn|enotfound|failed to connect|fetch failed|connection ?(?:error|refused|reset)", low):
+        return "I couldn't reach Claude"
+    return "Claude didn't answer"
+
+
+def stand_in(answer, who=""):
+    """Tie an answer this thread just got to who wrote it. who: its name when it was not a stand-in."""
+    why = getattr(STOOD, "why", "")
+    STAND_IN.pop(answer, None)
+    if answer and why:
+        STAND_IN[answer] = f"Gemini answered this one. {why}."
+        while len(STAND_IN) > 20:
+            STAND_IN.pop(next(iter(STAND_IN)), None)
+    if answer:
+        answered_by("Gemini" if why else "The model on this PC" if getattr(STOOD, "local", False) else who, why)
+
+
+def looked_by():
+    """The name of what answers about a picture when all is well."""
+    return "Gemini" if provider == "gemini" or not find_claude() else f"Claude {options['claude_model'].capitalize()}"
+
+
+def answered_by(who, why=""):
+    if who:
+        ANSWERED.update(who=who, why=why, last=(time.time(), why) if why else ANSWERED["last"])
+
+
+def job_by(summary, who, steps, helped):
+    """Who did a finished job: (the name over its reply, the line under it). helped: the reasons, one for each step
+    that Gemini had to do."""
+    if not helped:
+        STAND_IN.pop(summary or "Finished.", None)
+        if who:
+            answered_by("Gemini" if who == "gemini" else f"Claude {options['claude_model'].capitalize()}")
+        return who
+    why = helped[-1]
+    STAND_IN[summary or "Finished."] = ("Gemini did this one." if len(helped) >= steps else
+                                        f"Gemini did {len(helped)} of the {steps} steps.") + f" {why}."
+    answered_by("Gemini", why)
+    return "gemini" if len(helped) * 2 > steps else "claude"
+
+
+WHO_ANSWERED = re.compile(
+    r"(?:who|(?:which|what) one) (?:just )?answered(?: (?:that|this|it|me|the (?:last )?(?:one|question)|that one|this one|my question))?(?: just now)?"
+    r"|(?:which|what) (?:ai|model) (?:just )?(?:answered|did|wrote|said|made|was|is)(?: (?:that|this|it|me|the last one|that one|this one))?(?: just now)?"
+    r"|(?:(?:was|is) (?:that|this|it) (?:from |by )?|did )(?:gemini|claude)(?: or (?:gemini|claude))?(?: (?:just )?(?:answer|write|say|do)(?: (?:that|this|it|me|that one|this one))?)?"
+    r"|(?P<why>(?:why|how come)(?: (?:did|does|do|is|was|are|were))?(?: (?:you|it|that|this|ace))?(?: (?:answer(?:ed|ing)? |reply )?(?:use|used|using|from|by|on|with))? gemini"
+    r"(?: (?:answer|do|reply)(?:ed|ing|es)?| did| replied| (?:step|stepped|stepping) in)?(?: (?:that|this|it|me|the last one|that one|this one))?"
+    r"|why (?:(?:didnt|did not|isnt|is not|wasnt|was not) (?:(?:that|this|it) )?claude(?: (?:answer(?:ing)?|reply(?:ing)?|do(?:ing)?)(?: (?:that|this|it|me))?)?|not claude)"
+    r"|(?:it|you|that|ace) (?:just )?used gemini)(?: (?:instead|(?:and )?not claude|(?:instead|in place) of claude))?(?: (?:again|wtf|bro|dude|man))*")
+
+
+def who_answered(words):
+    """"Who answered that", "why did Gemini answer": said from what is known here, with no AI."""
+    asked = WHO_ANSWERED.fullmatch(words)
+    if not asked:
+        return None
+    last = ANSWERED["last"]
+    if provider == "gemini" and ANSWERED["who"] in ("", "Gemini") and not ANSWERED["why"]:
+        return "Gemini answers everything right now, because Answers from is set to Gemini in Settings."
+    if not ANSWERED["who"]:
+        return "I haven't answered anything with an AI since I started."
+    if ANSWERED["why"]:
+        return f"Gemini did. {ANSWERED['why']}."
+    if ANSWERED["who"] == "Gemini":
+        return "Gemini did, because " + ("you asked for it." if find_claude() else "Claude isn't set up on this PC.")
+    if asked["why"] and last:
+        at = time.strftime("%I:%M %p", time.localtime(last[0])).lstrip("0")
+        return f"The last one was {ANSWERED['who']}. Gemini stepped in at {at}. {last[1]}."
+    return f"{ANSWERED['who']} did." + (" Gemini hasn't stepped in since I started." if asked["why"] else "")
+
+
 def talk_fallback(prompt, model):
     """The quick answer the slower, sure way, still by the model that was chosen."""
     if model == "haiku" or provider == "gemini" or not find_claude():
@@ -6266,6 +6363,9 @@ def model_command(words, said=""):
                     r"am i (using|talking to))", words):
         return (f"{TALK_NAMES[options['talk_model']]} is answering when we talk. Jobs use "
                 f"{options['claude_model'].capitalize()}.")
+    told = who_answered(words)
+    if told:
+        return told
     found = re.fullmatch(
         r"(?:(?:use|switch( back)? to|change( back)? to|go( back)? to|answer( me)? with|talk( to me)? with) )"
         r"(?:claude )?(?P<name>haiku|sonnet|opus|fable|the (?:fast|fastest|quick|quickest) (?:one|model)|"
@@ -7475,6 +7575,7 @@ def call_answer_now(words, context, call, room=False):
     the small, cheap model; anything it cannot answer that way becomes an ordinary job. For the phone each
     sentence is said as soon as it is written. room: they may not have been talking to Ace."""
     model, ask = talk_question(words, context, call != "chat", room)
+    stood()
     answer, said, turn = "", {"text": "", "at": 0}, PHONE_VOICE["turn"]
     along = SayAlong(call) if call not in ("phone", "chat") else None
     aloud = Aloud(re.search(r"\b(?:story|stories|poem|joke|lyrics|speech|whole|everything|in full|in detail|long version|read)\b", words, re.I))
@@ -7515,6 +7616,7 @@ def call_answer_now(words, context, call, room=False):
     if not answer and not said["at"]:
         answer = talk_fallback(TALK_SYSTEM + "\n" + ask, model)
     answer = answer or said["text"].strip()
+    writer = "Gemini" if provider == "gemini" or not find_claude() else f"Claude {TALK_NAMES.get(model, model)}"
     if room and re.match(r"\W*SKIP\b", answer):
         return events.put(("call_answer", (call, words, SKIPPED)))
     if theirs and answer:
@@ -7524,6 +7626,7 @@ def call_answer_now(words, context, call, room=False):
     wanted = LANG_REPLY.match(answer)
     if wanted:  # they asked, in whatever language, to talk in another one
         answer = GUEST_ONLY if guest_on() else switch_language(wanted[1].lower(), call == "phone")
+    stand_in(answer, writer)
     if role_on():
         answer = answer or ("" if DOING.search(words) and not limited() else "Sorry, say that again?" if not limited() else "")
         role_heard(words, answer)
@@ -8260,9 +8363,12 @@ def camera_png():
 def short_text(prompt, small=True):
     """A line or two from the cheapest model that is set up (Claude's small model, else Gemini), for
     small jobs such as naming a chat. Returns the text, or an empty string."""
+    problem = ""
+    stood()
     if options["local_model"] and small:  # the user's own model on this PC answers the small things first
         answer = ollama_text(prompt)
         if answer:
+            STOOD.local = True
             return answer
     try:
         if provider != "gemini" and small and claude_warm_ok() and not limited() and len(prompt) < 60000:
@@ -8276,16 +8382,18 @@ def short_text(prompt, small=True):
         if provider != "gemini" and find_claude():
             folder = DATA_DIR / "claude"
             folder.mkdir(parents=True, exist_ok=True)
-            code, answer, _ = run_claude(prompt, folder, (["--model", "haiku"] if small else []) + [
+            code, answer, problem = run_claude(prompt, folder, (["--model", "haiku"] if small else []) + [
                 "--max-turns", "1", "--tools", "", "--disallowedTools", "mcp__*"], 60)
             if code == 0 and answer:
                 return answer.strip()
+            problem = answer or problem
         if gemini_spare():
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30_000))
             response = client.models.generate_content(
                 model=MODEL, contents=[prompt],
                 config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="low")))
             count_gemini(response)
+            stood(problem)
             return (response.text or "").strip()
     except Exception:
         log_error("short text")
@@ -8294,18 +8402,22 @@ def short_text(prompt, small=True):
 
 def look_text(prompt, png):
     """A short written answer about a picture, from whichever AI is set up. Returns "" when none answers."""
+    problem = ""
+    stood()
     try:
         if provider != "gemini" and find_claude():
-            code, answer, _ = claude_look(prompt, png, timeout=60)
+            code, answer, problem = claude_look(prompt, png, timeout=60)
             if code == 0 and answer.strip():
                 add_usage("claude")
                 return answer.strip()
+            problem = answer or problem
         if gemini_spare():
             client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45_000))
             response = client.models.generate_content(
                 model=MODEL, contents=[types.Part.from_bytes(data=png, mime_type=picture_type(png)), prompt],
                 config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level="low")))
             count_gemini(response)
+            stood(problem)
             return (response.text or "").strip()
     except Exception:
         log_error("look text")
@@ -9031,10 +9143,11 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.72: in a call, Ace leaves alone what you plainly say to somebody else in the room. The call window then shows \"Not for me, "
-             "skipping\", and after three of those in a row it hangs up. If it skips something you meant for it, say it again or say \"I was talking to "
-             "you\". Anything with its name in it is always done. \"That's all\" or \"no thanks\" ends the call. There's a switch for it in Settings. "
-             "And when you go on after a short pause, it no longer answers just the first half.")
+WHATS_NEW = ("New in 5.73: when Gemini has to step in for Claude, a small line under the reply says so and why, in the chat, in calls and after "
+             "jobs. You can also ask \"who answered that\" or \"why did Gemini answer\". And from 5.72: in a call, Ace leaves alone what you "
+             "plainly say to somebody else in the room. The call window then shows \"Not for me, skipping\", and after three of those in a row it "
+             "hangs up. If it skips something you meant for it, say it again or say \"I was talking to you\". \"That's all\" or \"no thanks\" "
+             "ends the call. There's a switch for it in Settings.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -10424,7 +10537,7 @@ SAYINGS = [
     ("About me", "", "check yourself"), ("This PC", "", "test my microphone"),
     ("Privacy", "", "never look at this app"), ("Privacy", "", "never look at chase.com"),
     ("Privacy", "", "what do you never look at"), ("Privacy", "", "guest mode"),
-    ("Ask", "", "use Opus"), ("Ask", "", "find the chat about the essay"), ("Ask", "", "what's on my calendar today"),
+    ("Ask", "", "use Opus"), ("Ask", "", "who answered that"), ("Ask", "", "find the chat about the essay"), ("Ask", "", "what's on my calendar today"),
 ]
 # asked while a job runs, these are answered beside it and not handed to the job
 BESIDE_WORDS = re.compile(r"what (can|should) i (say|ask)( you)?|what commands are there|show me what i can say|"
@@ -14422,6 +14535,7 @@ def extra_command(words, said=""):
         png, _ = capture_png(monitor_under_mouse())
         said = look_text(f"Translate the main text in this picture into {tongue}. Give only the translation, as plain "
                          "text. If the text is already in that language or there is none, say so in one short line.", png)
+        stand_in(said, looked_by())
         return said or "I could not read the screen to translate it."
     if found.group("disk"):
         return disk_report()
@@ -19329,9 +19443,11 @@ def task_move(client, config, png, ask):
 
     Follows the "Answers from" setting: Claude through Claude Code when it is set up, and Gemini
     when that is the choice or when Claude gives nothing usable and there is a Gemini key."""
-    reason = ""
+    reason, odd = "", False  # odd: Claude did reply, but not with a step
+    stood()
     if provider != "gemini" and find_claude():
         for go in (1, 2):
+            code = 1
             answer, raced = "", claude_warm_ok() and claude_step.missed < 3
             try:
                 answer = claude_step_look(ask, png)
@@ -19351,6 +19467,7 @@ def task_move(client, config, png, ask):
                 reason = f"{type(e).__name__}: {e}"
             if auto_stop.is_set():
                 return {}, None  # stopped meanwhile: no other way is tried
+            odd = code == 0 and bool(answer)
             if "{" not in answer:
                 break
             # It answered, but not with a step that can be read (cut off, as a very long one can be): once more, smaller.
@@ -19375,6 +19492,10 @@ def task_move(client, config, png, ask):
             time.sleep(2)  # a busy or slow server: one more try
     count_gemini(response)
     move = json.loads(response.text)
+    if reason:
+        stood(reason)
+        if odd and STOOD.why and not limited():  # (its words are about the page, they do not say what went wrong)
+            STOOD.why = "Claude's answer couldn't be used"
     return (move if isinstance(move, dict) else {}), "gemini"
 
 
@@ -21340,6 +21461,7 @@ def run_task(task, hand_in_freely=False, context=""):
     # co-work hotkey with "Hand in without asking" on)
     allow_hand_ins, allow_sends = hand_in_freely, False
     who, plan, plan_done, last_result, made, hand_checks = None, [], 0, "", [], 0
+    moves, helped = 0, []  # steps decided so far; why Claude could not, for each one that Gemini decided for it
     history, result_age, result_seen = LongJob(), 0, ""
     memory = []  # what the model noted from pages it read, given back on every later step
     camera_shot = None  # a camera photo to show the model on its next look
@@ -21479,6 +21601,11 @@ def run_task(task, hand_in_freely=False, context=""):
                     steps.append("the user is using the PC too and the screen changed: look at it afresh before acting")
                     continue
             yielded = 0
+            moves += 1
+            if who == "gemini" and getattr(STOOD, "why", ""):
+                if not helped:  # said the first time, while it goes on
+                    events.put(("task_step", f"{STOOD.why}, so Gemini is taking this step"))
+                helped.append(STOOD.why)
             action, note = str(move.get("action", "")).lower().strip(), " ".join(str(move.get("note", "")).split())[:900]
             text, content = str(move.get("text") or ""), str(move.get("content") or "")
             point = screen_point(move.get("point"), rect) if browser else None
@@ -21972,7 +22099,7 @@ def run_task(task, hand_in_freely=False, context=""):
     if summary == "Stopped." and time.time() - STOP_WHY["at"] < 20:
         summary = STOP_WHY["text"]
     summary = keep.finish(summary)
-    events.put(("task_done", (task, steps, summary, who)))
+    events.put(("task_done", (task, steps, summary, job_by(summary, who, moves, helped))))
     if keep.power:
         events.put(("record_window", lambda box, kind=keep.power: power_after(box, kind)))
 
@@ -24990,10 +25117,16 @@ def board_vision(png):
                 {"type": "text", "text": BOARD_LOOK}]}}
             report = claude_small.ask(json.dumps(message) + "\n", "haiku", 30) or {}
             if not report.get("is_error") and str(report.get("result") or "").strip():
+                answered_by("Claude Haiku")
                 return str(report["result"])
     except Exception:
         log_error("looking at the camera picture")
-    return "" if limited() and not api_key else look_text(BOARD_LOOK, png)
+    if limited() and not api_key:
+        return ""
+    seen = look_text(BOARD_LOOK, png)
+    if seen:
+        answered_by("Gemini" if STOOD.why else looked_by(), STOOD.why)
+    return seen
 
 
 def board_read_look(answer):
@@ -25936,6 +26069,7 @@ def ask_any(png, follow=None, only=None):
             worked, result = ask_claude(png, follow)
             if worked:
                 who = "claude"
+                answered_by(HOT_TIMES.get("by") or "Claude")
                 if result is not None:  # None: it was shown as it was written
                     events.put(("text", result))
                 return
@@ -25946,6 +26080,8 @@ def ask_any(png, follow=None, only=None):
             skipped = result
             events.put(("auto_note", "Claude did not answer, using Gemini"))
         worked, who = ask_gemini(png, follow), "gemini"
+        if worked:
+            answered_by("Gemini", stand_why(skipped) if skipped and find_claude() else "")
     except Exception as e:
         log_error("answer")
         events.put(("error", why_failed(e, "answer that", asked=order != "gemini")))
@@ -26886,6 +27022,7 @@ def photo_answer(words, path, context):
     try:
         answer = look_text(PHOTO_ASK + (f"The conversation so far:\n{context}\n" if context else "")
                            + f"The user says: {words}", Path(path).read_bytes())
+        stand_in(answer, looked_by())
     except Exception:
         log_error("a question about a photo")
         answer = ""
@@ -27144,6 +27281,7 @@ def point_work(x, y, act, allowed=""):
             answer = look_text("The user is pointing at the thing inside the red ring on this picture of their screen"
                                + (f", which Windows calls {name}" if name else "") + ". Say what it is and what it does or says, "
                                "to a friend, in one or two short sentences, plain text. Do not mention the ring.", ringed(x, y))
+            stand_in(answer, looked_by())
             events.put(("point_done", (act, "What is this?", answer or "I can't tell what that is.")))
             return None
         if not name:  # Windows cannot name it, and it must not be something that pays: it is read off the picture
@@ -29302,6 +29440,7 @@ class AnswerBox:
         look("step", font=self.fonts["small"], foreground=MUTED, lmargin1=px(22), lmargin2=px(22))
         look("ask", foreground=WHITE, font=self.fonts["head"], spacing1=px(6))
         look("bad", foreground=BAD)
+        look("by", font=self.fonts["small"], foreground=MUTED)
         self.show_chat()
 
     def show_chat(self):
@@ -29343,6 +29482,8 @@ class AnswerBox:
                 if say_draw(self, page, item):
                     continue
                 say("end", item["text"] + "\n", "bad" if item.get("bad") else "reply")
+                if item.get("by"):
+                    say("end", str(item["by"]) + "\n", "by")
             else:  # a job: its plan as a checklist, then the last few steps
                 working = item["state"] == "working"
                 word, colour, _ = ace_state(self) if working and item is self.chat_run else ("", None, "")
@@ -30356,6 +30497,8 @@ class AnswerBox:
             for one in ROOM["parts"]:
                 if one[0] == words:
                     one[1] = answer
+            if not any(one[1] == answer for one in ROOM["parts"]):
+                STAND_IN.pop(answer, None)
             return self.dropped.remove((call, words))
         wait = 100 if answer or role_on() or quick_ask(words) else 10  # (something to be done does not wait for a noisy room)
         if call == CALL["id"] and user_talking() and tries < wait:  # they are going on: that belongs to it
@@ -30614,9 +30757,12 @@ class AnswerBox:
         if guest_on() and text not in GUEST["ok"]:  # not for the guest: it is here when the owner is back
             return guest_later("say", (text, who, bad))
         ROOM.update(said_at=time.time(), last=str(text))
-        self.chat_log.append({"kind": "reply", "text": text, "who": who, "bad": bad})
+        by = STAND_IN.pop(text, "")  # (another AI had to write this one: see stand_in)
+        self.chat_log.append({"kind": "reply", "text": text, "who": who, "bad": bad, **({"by": by} if by else {})})
         note_missed(text)
         portal_tell(t="say", text=str(text)[:6000])
+        if by:
+            portal_tell(t="note", text=by)
         self.recap_chat()
         self.save_chat()
         self.show_chat()

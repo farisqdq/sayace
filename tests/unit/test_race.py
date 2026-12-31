@@ -3,7 +3,7 @@ of the real ones. Run: python3 test_race.py"""
 import ast, json, os, queue, re, subprocess, sys, tempfile, threading, time, types
 HERE = os.path.dirname(os.path.abspath(__file__)); SRC = open(os.path.join(HERE, "../../screen_answer.pyw"), encoding="utf-8").read()
 WANT = {"ClaudeWarm", "ClaudeSilent", "LIVE", "live_say", "live_writing", "GEMINI_OUT", "gemini_spent", "gemini_spare", "task_move",
-        "app_note", "APP_NOTES"}
+        "app_note", "APP_NOTES", "STOOD", "stood", "stand_why"}
 NET = {"up": True, "asked": 0}
 ns = dict(json=json, os=os, queue=queue, re=re, subprocess=subprocess, threading=threading, time=time, SLOW_NET={"down": False, "at": 0.0, "busy": False},
           limited=lambda: False, plan_limit=lambda t: "hit your limit" in str(t), memory_free=lambda: 9.0, log_error=lambda w: None,

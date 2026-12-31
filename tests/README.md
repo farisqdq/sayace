@@ -20,6 +20,7 @@ drivers expect a rig at `/opt/ace-rig`:
 at the same time, or more than three in all: the voice tests are timed, and a busy machine makes them fail for no reason.
 
 `pages/video/check.py` lets the real Chromium read the captions of its own test pages, one for each way a page can offer them (needs ffmpeg).
+`wine/s_who.py` is the line under a reply that Gemini had to write for Claude, in the chat, a call, on the phone and after a job, and "who answered that".
 `wine/video.sh PREFIX DISPLAY` does the same through the whole app, and `wine/o_back.py` goes back a version for real, restart and all. `wine/p_guest.py` is guest mode: PART=0 then PART=1 on the same prefix (the second is Ace started again), and PART=2 on its own. `wine/q_room.py` is who a sentence in a call was meant for: what is left alone, what never is, goodbyes, and what was asked for just before something else was said (the rules alone: `unit/test_room.py`).
 
 `reports/` tests the problem reports. The first three need no Windows, only node, Playwright and Python; a stand-in keeps the
