@@ -7,6 +7,7 @@ ns = {"__name__": "sa"}; exec(compile(open(os.environ.get("APP", r"Z:\home\user\
 for n in ("extension_server", "launcher_watch", "wake_watch", "door_watch"): ns[n] = lambda *a, **k: None
 asked_ai = []
 class Talk:
+    ready = []
     def ask(s, message, model, timeout, on=None): asked_ai.append(message); return {"result": "an AI answer"}
     def rest(s): pass
 ns["claude_talk"] = Talk(); ns["claude_warm_ok"] = lambda: True; ns["find_claude"] = lambda: "claude"; ns["short_text"] = lambda *a, **k: asked_ai.append(a) or ""

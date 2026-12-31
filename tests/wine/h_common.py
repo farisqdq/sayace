@@ -27,6 +27,7 @@ def fake_move(client, config, png, ask):
     return move, "claude"
 ns["task_move"] = fake_move
 class Talk:
+    ready = []
     def ask(s, message, model, timeout, on=None):
         t = json.loads(message)["message"]["content"][0]["text"].split("The user says: ")[1]; time.sleep(.2)
         return {"result": "JOB"}

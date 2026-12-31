@@ -179,7 +179,7 @@ def drive_ahead():
             if gap == .9: check("   and the first half was in the call window while they were still talking", any("How high" in w and "climb" not in w for w in shown), shown)
             shown.clear()
         if not CALL["on"]: mic.play(say("Hey Ace.")); wait(lambda: CALL["on"], 6); time.sleep(1.5); over()
-        end = mic.play(say("Open the calculator for me please.")); wait(lambda: jobs, 8); check("something to do is not asked as a question", not asks, asks)
+        end = mic.play(say("Open the calculator for me please.")); wait(lambda: jobs, 8); check("something to do is done, and looked at once at most (was it for Ace?)", jobs and len(asks) <= 1, (jobs, asks))
         print("      middle of the plain ones: %.2f s" % sorted(times[:4])[len(times[:4]) // 2 - (len(times[:4]) > 1)], flush=True)
         # On a PC that makes out words in 0.3 s the answer is asked for during the pause, and that one is used.
         root.after(0, box.end_call); time.sleep(2); over(); now = [""]; real_ears = ns["ear_ask"]

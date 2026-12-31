@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.71"  # raise this with every published change
+APP_VERSION = "5.72"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -334,6 +334,7 @@ options = {
     "awake": True,             # keep the PC from going to sleep during a job or while a phone is connected
     "locked_voice": False,     # the name and calls also work while Windows is locked, for anyone in the room
     "my_voice": True,          # listen only to the voice of the person who called it
+    "room": True,              # in a call: leave alone what is plainly said to somebody else in the room
     "job_ears": True,          # during a job asked for aloud, keep listening for corrections and "stop"
     "countdown": 4,            # seconds a risky step waits, with Cancel on show, when asking is off (0: no wait)
     "follow_up": True,         # after it answers a spoken request, listen a few seconds for a follow-up
@@ -2871,7 +2872,10 @@ def fix_back(words, fix):
 
 
 def user_talking():
-    return CALL["on"] and not CALL["muted"] and bool(time.time() - EAR["loud_at"] < 0.6 or EAR["owed"] or CALL["parts"])
+    """Are they saying something, or is what they said still being made out? What has been heard since the last recording
+    ended is in one that ends only 0.7 seconds after the last sound: until then it counts as talking."""
+    return CALL["on"] and not CALL["muted"] and bool(
+        time.time() - EAR["loud_at"] < (1.6 if EAR["loud_at"] > EAR["ended"] else 0.6) or EAR["owed"] or CALL["parts"])
 
 
 def echo_fresh(rest=False):
@@ -5262,6 +5266,8 @@ class EarlyLook:
             if self.upto != self.heard_to:
                 return  # they have gone on meanwhile
             self.words, plain = words, tidy_said(words)
+            if plain and to_ace(plain):
+                CALL["named"] = CALL["turns"] + 1
             if plain and not only_name(plain):
                 CALL["hears"] = (" ".join([*before, plain]), time.time())
             if plain and re.search(r"[.!?]\W*$", plain) and not breaks_off(plain):
@@ -5632,9 +5638,10 @@ def with_end(request, said):
 # ----- the voice call. Saying the name (or pressing the Talk hotkey) opens it, and it stays open: the user
 # just talks, and hangs up when done. One thread records without a break, a second turns each stretch of speech
 # into words while the first is already listening again, so nothing said in between is lost.
-CALL = {"on": False, "muted": False, "voice": True, "id": 0, "began": 0.0, "active": 0.0, "parts": "", "turns": 0,
+CALL = {"on": False, "muted": False, "voice": True, "id": 0, "began": 0.0, "active": 0.0, "parts": "", "turns": 0, "named": 0,
         "hears": ("", 0.0)}  # hears: the words so far, made out at a pause while they are still being said, and when
-EAR = {"louds": collections.deque(maxlen=120), "floor": None, "level": 0.0, "loud_at": 0.0, "running": False, "owed": False, "first": None,
+# (named: the turn, counted as turns does, in which its name was said)
+EAR = {"louds": collections.deque(maxlen=120), "floor": None, "level": 0.0, "loud_at": 0.0, "ended": 0.0, "running": False, "owed": False, "first": None,
        "voice": None, "peak": 0, "other_at": 0.0, "top": 0, "ever": 0, "keyed": False, "turned": [], "looks": {}, "barge": False}  # what the microphone thread knows
 # (top: the loudest reading since the call opened; keyed: it was opened with the hotkey, and they have not said anything yet)
 CALL_IDLE = 30.0  # seconds of nobody saying anything after which a call ends by itself
@@ -5667,6 +5674,117 @@ def call_control(words):
 
 
 NEW_CHAT = r"((start|open|make|begin|create|give me)( me)? )?(a |another )?(new|fresh) (chat|conversation)"
+
+
+# ----- who a sentence in a call was meant for. A call stays open, so what they say to somebody else in the room is heard too.
+# The quick model that answers says SKIP to that. Whatever has the name in it, opens the call, answers a question of Ace's own
+# or is said twice is for Ace, and never asked about. (Measured in 5.72 with 135 sentences, twice: none of the 75 for Ace was
+# skipped, and 46 and 48 of the 60 said to somebody else were.)
+SKIPPED = "\0skipped"  # stands for the answer to something that was not for Ace
+ROOM = {"sure": collections.deque(maxlen=8), "skipped": collections.deque(maxlen=3), "row": 0, "first": False, "said_at": 0.0,
+        "last": "", "parts": [], "left": -1, "told": 0.0}
+# (sure: (words known to be for Ace, when they were said); skipped: (what was not, when); row: how many of those in a row; said_at, last: when and what it last
+# replied; parts: [words, the answer to them] of what they went on from after a pause; left: a call hung up with something still to be done; told: when it
+# last said in the call window what it left alone)
+ROOM_NOTE = (
+    "(You hear the whole room, and they may be talking to somebody else in it, or on the phone. You are a voice on their computer: you have no hands, no body and are not in the house. "
+    "So first decide who these words were for. A thing only a person or a pet in the room could do, get, fetch, answer or have done (a door, food, keys, a chore, coming over) was said to them: "
+    "reply with the single word SKIP, never JOB. "
+    "If the words could just as well be for you, or you can't tell, they are for you: answer as usual.)\n")
+MEANT_YOU = re.compile(r"(?:(?:no|yes|yeah|hey|bro|dude|but|ace) )*(?:(?:i was|im|i am) (?:talking|speaking) (?:to|with) you|(?:that was|thats|it was|that is) for you|"
+                       r"i meant you|i mean you|(?:yes|yeah) you|dont skip (?:that|it|me)|not skipping)(?: (?:ace|bro|dude|man))*")
+GOODBYE = re.compile(
+    r"(?:(?:no|nope|nah|okay|ok|alright|all right|well|great|cool|perfect|thanks|thank you|yeah|yep|awesome) )*(?:"
+    r"(?:thats|that is|thatll be|that will be) (?:all|everything)(?: (?:i need|i needed|i wanted))?|thats it for (?:now|today|tonight)|nothing else|"
+    r"(?:im|were|we are|i am) (?:all )?done(?: (?:here|for now|for today|for tonight|with you))?)(?: (?:for now|for today|for tonight|thanks|thank you|bye|ace|then|man|bro|dude))*")
+GOOD_THANKS = re.compile(r"(?:(?:no|nope|nah) (?:thanks|thank you)|(?:(?:no|nope|nah|okay|ok) )?(?:im|i am) (?:all )?(?:good|set)(?: (?:thanks|thank you))?)(?: (?:for now|ace|bro|man|dude|bye))*")
+
+
+def to_ace(said):
+    """Is its name in these words, at the start or at the end?"""
+    return wake_heard(said) is not None or bool(re.search(r"\b(?:ace)\W*$", said, re.I))
+
+
+def goodbye(box, words):
+    """"That's all", "no thanks": they are done, and the call can end. When Ace has just asked something, "no thanks" is the answer to it."""
+    plain = say_plain(words)
+    if (not options["room"] or auto_running or busy.is_set() or box.chat_waiting or box.call_queue or getattr(box, "dictating", False) or QUIZ["on"]
+            or role_on() or walk_on() or READING["on"] or BOARD["win"] or READBACK["words"]):
+        return False
+    if GOODBYE.fullmatch(plain):
+        return True
+    last = ROOM["last"][-300:] if time.time() - ROOM["said_at"] < 60 else ""
+    return bool(GOOD_THANKS.fullmatch(plain)) and (
+        not ASKED_THEM.search(last) and not ECHO["asked"] or bool(re.search(r"\b(?:any|some)thing else\b|\bwhat else\b", last, re.I)))
+
+
+def room_sure(words):
+    return any(words == old and time.time() - at < 60 for old, at in ROOM["sure"])
+
+
+def said_twice(words):
+    """Did they say this a moment ago too, and it was skipped? Then it was for Ace after all."""
+    import difflib
+    plain = say_plain(words)
+    return any(time.time() - at < 60 and (difflib.SequenceMatcher(None, plain, say_plain(old)).ratio() > 0.72 or len(plain) > 8 and (say_plain(old) in plain or plain in say_plain(old)))
+               for old, at in ROOM["skipped"])
+
+
+def room_doubt(box, words, early=False):
+    """Can these words, heard in an open call, be for somebody else in the room? early: they were made out at a pause, and
+    their turn is not over yet."""
+    if (not options["room"] or not CALL["on"] or guest_on() or role_on() or walk_on() or QUIZ["on"] or auto_running or busy.is_set() or box.chat_waiting
+            or provider == "gemini" or options["local_model"] or not claude_warm_ok()):
+        return False
+    if early and (ROOM["first"] or CALL["named"] > CALL["turns"]) or room_sure(words) or THINK_AGAIN.fullmatch(words) or said_twice(words):
+        return False
+    return not (time.time() - ROOM["said_at"] < 45 and (ECHO["asked"] or ASKED_THEM.search(ROOM["last"][-300:])))
+
+
+def room_check(words, context, call):
+    """Worker thread: something to be done was said in a call, with no name. The first letters of the quick model's answer say
+    whether it was for somebody else. With no answer in time it was for Ace."""
+    told, text = queue.Queue(), [""]
+
+    def piece(more):
+        text[0] += more
+        first = re.sub(r"^\W+", "", text[0])[:4]
+        if first and (first == "SKIP" or not "SKIP".startswith(first)):
+            told.put(first == "SKIP")
+
+    def look():
+        try:
+            report = talk_ask(*talk_question(words, context, room=True), piece) or {}
+            if not text[0] and not report.get("is_error"):
+                piece(str(report.get("result") or ""))
+        except Exception:
+            log_error("who that was for")
+        told.put(False)
+    threading.Thread(target=look, daemon=True).start()
+    try:
+        skip = told.get(timeout=2.5)
+    except queue.Empty:
+        skip = False
+    events.put(("call_answer", (call, words, SKIPPED if skip else "")))
+
+
+def room_skip(box, call, words):
+    """On the window's thread: that was for somebody else. It is shown and left alone; the third in a row ends the call.
+    When they had gone on after a pause, and what came before the pause was for Ace, that is still done."""
+    parts, ROOM["parts"] = ROOM["parts"], []
+    for before, answer in parts:
+        if answer != SKIPPED and len(before.split()) > 2 and words.startswith(before.rstrip(" .")):
+            if answer is not None:
+                return box.call_answered(call, before, answer)
+            if (call, before) in box.dropped:  # (its answer is still on the way)
+                box.dropped.remove((call, before))
+                box.asked[call], box.call_thinking = before, True
+                return
+    ROOM["skipped"].append((words, time.time()))
+    ROOM["row"] += 1
+    if ROOM["row"] >= 3:
+        return box.end_call("You're talking to somebody else, so I hung up. Say my name when you need me.")
+    box.call_note, ROOM["told"] = "Not for me, skipping: " + words[:80], time.time()
 
 
 def ace_talking():
@@ -5727,6 +5845,7 @@ def wake_loop(stop, call_only=False):
                     EAR["looks"][path.name] = look
                     EAR["owed"] = EAR["owed"] or EAR["peak"] >= 0.3 * (EAR["voice"] or 0)
                     pieces.put((path, CALL["id"], EAR["loud_at"], EAR["barge"], EAR["peak"]))
+                EAR["ended"] = time.time()
                 release, EAR["release"] = EAR.get("release"), None
                 if release is not None:  # after what was recorded: the key was let go (see talk_hold_watcher)
                     pieces.put(("letgo", CALL["id"], release, False, 0))
@@ -5784,6 +5903,7 @@ def ear_mind(pieces, over):
             if call == CALL["id"] and CALL["on"]:
                 if parts:
                     CALL["turns"] += 1
+                    CALL["named"] = CALL["turns"]  # (said with the key held down: that is as good as the name)
                     CALL["active"] = time.time()
                     events.put(("call_said", (CALL["id"], " ".join(parts))))
                     parts, CALL["parts"] = [], ""
@@ -5874,6 +5994,8 @@ def ear_mind(pieces, over):
                 said = ""  # (what they begin to say after it has finished is theirs, also when Ace said the same words)
             plain = " ".join(re.sub(r"[^a-z0-9 ]", " ", said.lower()).split())
             plain = plain_words(said) if talk_foreign() else plain
+            if CALL["on"] and to_ace(said):
+                CALL["named"] = CALL["turns"] + 1
             if not plain or plain in CALL_NOISE:
                 noise = loud
                 if barged and not own_voice(said):
@@ -6006,9 +6128,9 @@ class Ahead:
         return one
 
     @classmethod
-    def begin(cls, words, context):
+    def begin(cls, words, context, room=False):
         """Worker thread."""
-        model, ask = talk_question(words, context)
+        model, ask = talk_question(words, context, room=room)
         cls.drop()
         if model != options["talk_model"]:
             return  # "ask Opus ...": that one is not kept ready
@@ -6080,13 +6202,13 @@ def thinks_again(words, context):
     return bool(context) and len(words) < 80 and bool(THINK_AGAIN.fullmatch(words)) and not role_on() and not walk_on()
 
 
-def talk_question(words, context, spoken=True):
-    """Which model answers these words, and all that it is told with them."""
+def talk_question(words, context, spoken=True, room=False):
+    """Which model answers these words, and all that it is told with them. room: they may be for somebody else in the room."""
     model, asked = talk_model_for(words)
     if thinks_again(words, context):
         model, asked = "opus", f"{words}\n{THINK_ASK}"
     return model, (guest_note() + role_words() + walk_words() + (talk_rule() if spoken else "") + f"Date:{today_line()}\n{facts_text()}" + recall_note_for(asked, context)
-                   + (f"The conversation so far:\n{context}\n" if context else "") + f"The user says: {asked}")
+                   + (f"The conversation so far:\n{context}\n" if context else "") + (ROOM_NOTE if room else "") + f"The user says: {asked}")
 
 
 # ----- which model answers when the user talks, what was said in earlier chats, the user's connected apps, and files made
@@ -7337,22 +7459,22 @@ def background_command(words, said):
     return chat_find(words) or app_ask(said)
 
 
-def call_answer(words, context, call):
+def call_answer(words, context, call, room=False):
     """Worker thread: call_answer_now, which must always report back, or the call would wait for it for good."""
     slow_ask(call, words)
     try:
-        call_answer_now(words, context, call)
+        call_answer_now(words, context, call, room)
     except Exception:
         log_error("the quick answer, all of it")
         events.put(("call_answer", (call, words, "")))
     slow_asked(call, words)
 
 
-def call_answer_now(words, context, call):
+def call_answer_now(words, context, call, room=False):
     """Worker thread: in a call, a question that needs nothing from the screen is answered straight away by
     the small, cheap model; anything it cannot answer that way becomes an ordinary job. For the phone each
-    sentence is said as soon as it is written."""
-    model, ask = talk_question(words, context, call != "chat")
+    sentence is said as soon as it is written. room: they may not have been talking to Ace."""
+    model, ask = talk_question(words, context, call != "chat", room)
     answer, said, turn = "", {"text": "", "at": 0}, PHONE_VOICE["turn"]
     along = SayAlong(call) if call not in ("phone", "chat") else None
     aloud = Aloud(re.search(r"\b(?:story|stories|poem|joke|lyrics|speech|whole|everything|in full|in detail|long version|read)\b", words, re.I))
@@ -7368,7 +7490,7 @@ def call_answer_now(words, context, call):
         if theirs:
             theirs[0] = plain_words(said["text"])
         fresh = said["text"][said["at"]:]
-        if call == "chat" or re.match(r"\W*J?O?B?$|\W*JOB\b|\W*(L|LA|LAN|LANG)$|\W*LANG\s*:", said["text"]):
+        if call == "chat" or re.match(r"\W*J?O?B?$|\W*JOB\b|\W*S?K?I?P?$|\W*SKIP\b|\W*(L|LA|LAN|LANG)$|\W*LANG\s*:", said["text"]):
             return
         end = re.match(r".*[.!?](?=\s)", fresh, re.S) or (  # the first words may go at a comma, to start sooner
             not said["at"] and re.match(r".{24,}?[,;:](?=\s)", fresh, re.S))
@@ -7393,9 +7515,11 @@ def call_answer_now(words, context, call):
     if not answer and not said["at"]:
         answer = talk_fallback(TALK_SYSTEM + "\n" + ask, model)
     answer = answer or said["text"].strip()
+    if room and re.match(r"\W*SKIP\b", answer):
+        return events.put(("call_answer", (call, words, SKIPPED)))
     if theirs and answer:
         theirs[0] = plain_words(western_marks(answer))
-    if re.match(r"\W*JOB\b", answer):
+    if re.match(r"\W*(?:JOB|SKIP)\b", answer):
         answer = ""
     wanted = LANG_REPLY.match(answer)
     if wanted:  # they asked, in whatever language, to talk in another one
@@ -8907,9 +9031,10 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.71: say \"guest mode\" when somebody else uses your PC. Your chats, notes, facts and sign-ins are put away, and Ace only answers "
-             "questions and changes the volume or music. The first time you pick a PIN, and that PIN ends it. You can also say \"guest mode off\" on your "
-             "phone. Reminders and jobs wait until you're back. It keeps people out of Ace, not out of the rest of the PC.")
+WHATS_NEW = ("New in 5.72: in a call, Ace leaves alone what you plainly say to somebody else in the room. The call window then shows \"Not for me, "
+             "skipping\", and after three of those in a row it hangs up. If it skips something you meant for it, say it again or say \"I was talking to "
+             "you\". Anything with its name in it is always done. \"That's all\" or \"no thanks\" ends the call. There's a switch for it in Settings. "
+             "And when you go on after a short pause, it no longer answers just the first half.")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -10283,7 +10408,7 @@ SAYINGS = [
     ("Carry on", "", "carry on with that"), ("Everyday", "", "remind me on Friday at 5 to hand in the essay"),
     ("This PC", "", "when the download finishes, open Steam"),
     ("Everyday", "", "walk me through this"), ("This PC", "", "find my essay about history"),
-    ("Everyday", "", "check my essay against the rubric"), ("Study", "", "help me plan my essay"), ("In a call", "call", "think harder"),
+    ("Everyday", "", "check my essay against the rubric"), ("Study", "", "help me plan my essay"), ("In a call", "call", "think harder"), ("In a call", "call", "that's all"),
     ("Everyday", "", "look it up"), ("Everyday", "", "what am I holding"), ("Everyday", "", "brainstorm ideas for a party"),
     ("Everyday", "", "what time is it"), ("Everyday", "", "set a timer for 10 minutes"),
     ("Everyday", "", "remind me at 6pm to call home"), ("Everyday", "", "what's up today"), ("Everyday", "", "read this"),
@@ -12383,7 +12508,7 @@ BACKUP_SKIP = ("exe", "screen", "pos", "chat_pos", "tuned", "seen_version", "cra
 REPORT_SETTINGS = (  # the only settings that go in a problem report: none of them holds anything personal
     "claude_model", "pick_area", "auto_copy", "sound", "text_size", "tuned", "review", "multi_page", "mode", "place", "opacity",
     "size", "reach", "typed", "speak", "welcomed", "background", "blur", "start_menu", "voice_reply", "ears", "wake_ears",
-    "pace", "yield", "names", "portal", "calls", "pause", "awake", "my_voice", "job_ears", "countdown", "follow_up", "safe",
+    "pace", "yield", "names", "portal", "calls", "pause", "awake", "my_voice", "job_ears", "countdown", "follow_up", "safe", "room",
     "clicks", "wake", "voice_speed", "ask", "seen_version", "ear_model", "ear_speed", "bookmarks",
     "voice_name", "talk_key")
 REPORTING = {"on": False}
@@ -29576,7 +29701,8 @@ class AnswerBox:
     def voice_hud(self, words=None):
         """A small label under the top of the screen while listening; no words takes it away."""
         if getattr(self, "call_panel", None):  # in a call its own window says what is going on
-            self.call_note = words or ""
+            if words or time.time() - ROOM["told"] > 4:  # (the end of an older message does not wipe a newer one)
+                self.call_note = words or ""
             return
         if GAME["on"] and words and not self.listening:  # no window over a game: it is told when the game is left
             return note_missed(words)
@@ -29741,9 +29867,9 @@ class AnswerBox:
             return
         self.spoken_request(words)
 
-    def job_said(self, words, meant=False, tried=False):
+    def job_said(self, words, meant=False, tried=False, sure=True):
         """Something was said while a job is running: "stop" halts it, a few things (volume, music, the TV, a timer, a
-        note) are done at once beside it, and anything else is passed to the job."""
+        note) are done at once beside it, and anything else is passed to the job. sure: it was certainly said to Ace."""
         if not auto_running:
             return
         words = words if getattr(self, "dictating", False) else nameless(words)  # ("Ace Hardware opens at nine" is typed whole)
@@ -29773,8 +29899,10 @@ class AnswerBox:
         if self.chat_run in self.chat_log:  # keep the running job's block at the bottom
             self.chat_log.remove(self.chat_run)
             self.chat_log.append(self.chat_run)
-        task_notes.append(words if meant else words + " (overheard while you worked: if it has nothing to do with "
-                          "the job it was not meant for you, so ignore it)")
+        task_notes.append(words if meant and sure else words + (
+            " (said in the call, without your name: leave it alone only if nobody but a person in the room could do or answer it; "
+            "otherwise it was said to you, also when it has nothing to do with the job)" if meant else
+            " (overheard while you worked: if it has nothing to do with the job it was not meant for you, so ignore it)"))
         self.show_chat()
 
     def act_on_selection(self, request, source, context=""):
@@ -30059,6 +30187,8 @@ class AnswerBox:
         self.listening = False
         self.voice_hud()
         self.call_note, self.call_queue, self.call_thinking, self.call_shown = "", [], False, None
+        ROOM.update(first=True, row=0, parts=[], left=-1)
+        ROOM["skipped"].clear()
         panel = self.call_panel = self.floating(0.96)
         self.call_dots = tk.Canvas(panel, width=px(110), height=px(40), bg=BLACK, highlightthickness=0)
         self.call_dots.pack(pady=(px(12), 0))
@@ -30106,12 +30236,15 @@ class AnswerBox:
         width = self.measure["small"].measure("Hang up") + px(26)
         end = tk.Label(self.call_row, text="Hang up", image=self.pill(width, px(24), "#c0392b"), compound="center", bd=0,
                        font=self.fonts["small"], bg=BLACK, fg=WHITE, cursor="hand2")
-        end.bind("<Button-1>", lambda _: self.end_call())
+        end.bind("<Button-1>", lambda _: self.call_press("hang up"))
         end.pack(side="left", padx=px(3))
 
     def call_press(self, name):
         """One of the call's buttons, clicked or said aloud."""
         if name == "hang up":
+            asked = self.asked.get(CALL["id"]) if self.call_thinking else None
+            if asked and not role_on() and not quick_ask(asked):
+                ROOM["left"] = CALL["id"]  # something to be done, said just before: it still is
             return self.end_call()
         if name in ("mute", "unmute"):
             CALL["muted"] = name == "mute"
@@ -30137,6 +30270,7 @@ class AnswerBox:
         """The user has finished saying something in the call."""
         if call != CALL["id"] or not CALL["on"] or not getattr(self, "call_panel", None):
             return
+        meant = ROOM["first"] or CALL["named"] >= CALL["turns"] > 0 or nameless(words) != words
         words = nameless(words)
         control = call_control(words)
         if CALL["muted"] and re.search(r"mute\b", words.lower()) and len(words.split()) <= 5:
@@ -30145,8 +30279,20 @@ class AnswerBox:
             return self.call_press(control)
         if CALL["muted"]:
             return  # muted: nothing but the buttons is listened to
+        ROOM["first"] = False
         if study_heard(self, words):
             return
+        if goodbye(self, words):
+            if self.call_thinking:  # what they asked for just before it comes first
+                self.call_note = "Okay."
+                return
+            return self.end_call("Okay. Say my name when you need me.")
+        if ROOM["skipped"] and time.time() - ROOM["skipped"][-1][1] < 60 and MEANT_YOU.fullmatch(say_plain(words)):
+            words, meant = ROOM["skipped"].pop()[0], True
+        elif meant or said_twice(words):
+            meant = True
+        if meant:
+            ROOM["sure"].append((words, time.time()))
         self.call_note = "You said: " + words
         if READBACK["words"] and time.time() - READBACK["at"] < 60 and STOP_WORDS.fullmatch(say_plain(words)):
             READBACK["words"] = ""  # (said to "Right?": it is not to start on a later "okay")
@@ -30154,15 +30300,22 @@ class AnswerBox:
         plain = re.sub(r"^((hey|okay|ok) )?ace ", "", " ".join(re.sub(r"[^a-z ]", " ", words.lower().replace("'", "")).split()))
         hushed = bool(STOP_WORDS.fullmatch(plain)) and board_hush()  # ends a look-up; a job or a countdown still hears it below
         if auto_running and not self.chat_waiting:
-            return self.job_said(words, meant=True)
+            return self.job_said(words, meant=True, sure=meant or not options["room"])
         if role_on() and STOP_WORDS.fullmatch(plain):
             words = "stop the practice"
         elif (not auto_running and not QUIZ["on"] and STOP_WORDS.fullmatch(plain)
               and not (POWER["event"] or POWER["held"] or JOBKEEP["soon"] or background_busy() or walk_on())):  # (those are called off further on)
-            self.call_queue, self.call_note = [], "" if hushed else "Nothing is running."
+            asked = self.asked.pop(call, None) if self.call_thinking else None
+            if asked:  # it had not begun yet
+                self.dropped.append((call, asked))
+                self.call_thinking, ROOM["told"] = False, time.time()
+            self.call_queue, self.call_note = [], "Okay, I left it." if asked else "" if hushed else "Nothing is running."
             return
         if self.call_thinking:
+            meant = meant or room_sure(self.asked.get(call))
             words = self.joined(call, words)
+            if meant:
+                ROOM["sure"].append((words, time.time()))
             self.call_thinking = False
             return None if STOP_WORDS.fullmatch(plain) else self.heard(words)
         if busy.is_set() and not auto_running:
@@ -30174,10 +30327,12 @@ class AnswerBox:
         """They have paused after a whole sentence. If it is a plain question, the answer is asked for already: see Ahead."""
         if (call != CALL["id"] or not CALL["on"] or CALL["muted"] or auto_running or busy.is_set() or self.chat_waiting
                 or self.call_thinking or getattr(self, "dictating", False) or QUIZ["on"] or READBACK["words"] or len(words.split()) < 3
-                or call_control(words) or not (role_on() or quick_ask(words)) or provider == "gemini"
+                or call_control(words) or provider == "gemini"
                 or options["local_model"] or not claude_talk.ready or not claude_warm_ok()):
             return
-        threading.Thread(target=Ahead.begin, args=(words, self.chat_context()), daemon=True).start()
+        room = room_doubt(self, words, early=True)
+        if room or role_on() or quick_ask(words):
+            threading.Thread(target=Ahead.begin, args=(words, self.chat_context(), room), daemon=True).start()
 
     def joined(self, call, words):
         """They went on after a pause, while what they had said so far was being answered: that answer is dropped,
@@ -30187,6 +30342,9 @@ class AnswerBox:
             return words
         self.dropped.append((call, asked))
         if call != "phone":
+            if not ROOM["parts"] or not asked.startswith(ROOM["parts"][-1][0].rstrip(" .")):
+                ROOM["parts"] = []
+            ROOM["parts"].append([asked, None])
             pause_learn(True)
         return asked.rstrip(" .") + " " + words
 
@@ -30195,10 +30353,19 @@ class AnswerBox:
         if (call, words) in self.dropped:
             if words in GUEST["asked"]:
                 GUEST["asked"].remove(words)
+            for one in ROOM["parts"]:
+                if one[0] == words:
+                    one[1] = answer
             return self.dropped.remove((call, words))
-        if call == CALL["id"] and user_talking() and tries < 100:  # they are going on: that belongs to it
+        wait = 100 if answer or role_on() or quick_ask(words) else 10  # (something to be done does not wait for a noisy room)
+        if call == CALL["id"] and user_talking() and tries < wait:  # they are going on: that belongs to it
             return self.root.after(100, self.call_answered, call, words, answer, tries + 1)
         self.asked.pop(call, None)
+        if answer == SKIPPED:
+            self.call_thinking = False
+            return room_skip(self, call, words) if call == CALL["id"] else None
+        if call == CALL["id"]:
+            ROOM["row"] = 0
         if guest_on() or GUEST["asked"]:
             answer = guest_answer(self, call, words, answer)
             if answer is None:
@@ -30214,7 +30381,8 @@ class AnswerBox:
             return self.quick_answered(words, answer)
         self.call_thinking = False
         if not answer:
-            if call == CALL["id"]:
+            if call in (CALL["id"], ROOM["left"]):
+                ROOM["left"] = -1
                 self.spoken_request(words, checked=True)
             return
         self.chat_log.append({"kind": "you", "text": words})
@@ -30279,7 +30447,10 @@ class AnswerBox:
             EAR["running"] = threading.Event()
             threading.Thread(target=wake_loop, args=(EAR["running"], True), daemon=True).start()
         if self.call_queue and not working and not talking and not self.chat_waiting:
-            self.heard(self.call_queue.pop(0))
+            words = self.call_queue.pop(0)
+            if any(words == old for old, _at in ROOM["sure"]):  # (it may have waited for minutes)
+                ROOM["sure"].append((words, now))
+            self.heard(words)
         open_ears = not CALL["muted"] and not talking
         hearing = open_ears and now - EAR["loud_at"] < 0.5
         deaf = not CALL["muted"] and not talking and not hearing and EAR["top"] < 30 and now - CALL["began"] > 6
@@ -30344,6 +30515,7 @@ class AnswerBox:
     def spoken_request(self, words, reply=None, checked=False):
         """A spoken request that was not a quick command (reply None), or the reply to one that was."""
         if reply:
+            ROOM.update(row=0, last=reply, said_at=time.time())
             self.voice_hud(reply)  # (it stays up longer when not all of it is said aloud)
             self.root.after(12000 if cut_short(reply) else 2500, lambda: self.listening or self.voice_hud())
             if options["voice_reply"] or reply == READ_OUT["text"]:
@@ -30358,15 +30530,19 @@ class AnswerBox:
             self.voice_hud("Okay.")
             self.root.after(1500, lambda: self.listening or self.voice_hud())
             return
-        if CALL["on"] and not checked and (role_on() or quick_ask(words)) and not auto_running and not self.chat_waiting:
+        quick = role_on() or quick_ask(words)
+        room = not checked and room_doubt(self, words) and bool(quick or claude_talk.ready or Ahead.now)
+        if CALL["on"] and not checked and (quick or room) and not auto_running and not self.chat_waiting:
             self.call_thinking = True  # a plain question: try the quick answer before starting a whole job
             self.asked[CALL["id"]] = words
-            threading.Thread(target=call_answer, args=(words, self.chat_context(), CALL["id"]), daemon=True).start()
+            threading.Thread(target=call_answer if quick else room_check, daemon=True,
+                             args=(words, self.chat_context(), CALL["id"]) + ((room,) if quick else ())).start()
             return
         pieces = [] if auto_running or self.chat_waiting or self.read_ok else read_back(words)
         self.read_ok = False
         if pieces:
             return self.ask_back(words, pieces)
+        ROOM["row"] = 0
         self.voice_job = spoken_job = True
         if options["voice_reply"]:  # a word straight away, so the user knows they were heard while it works
             self.heard_count = getattr(self, "heard_count", 0) + 1
@@ -30437,6 +30613,7 @@ class AnswerBox:
         """Add a reply from Co-work to the conversation."""
         if guest_on() and text not in GUEST["ok"]:  # not for the guest: it is here when the owner is back
             return guest_later("say", (text, who, bad))
+        ROOM.update(said_at=time.time(), last=str(text))
         self.chat_log.append({"kind": "reply", "text": text, "who": who, "bad": bad})
         note_missed(text)
         portal_tell(t="say", text=str(text)[:6000])
@@ -32255,6 +32432,10 @@ class AnswerBox:
         row("Only listens to you", on(options["my_voice"]), only_me, shade(options["my_voice"]),
             hint="Ignores noise, the TV and other people. It goes by the voice that says its name or presses Talk, and "
                  "remembers yours after a few requests. Say \"learn my voice again\" to start over. Stays on this PC.")
+        row("Skips what isn't for it", on(options["room"]), flip("room"), shade(options["room"]),
+            hint="In a call: what you plainly say to somebody else in the room is left alone, and the call window says so. After three of "
+                 "those in a row it hangs up. Anything with its name in it is always done, and so is what you say twice. "
+                 "\"That's all\" or \"no thanks\" ends the call. Off: it answers everything you say.")
         row("Answers while locked", on(options["locked_voice"]), flip("locked_voice"), shade(options["locked_voice"]),
             hint="Off: while Windows is locked it does not listen, so nobody else can use it. On: the name and calls work then "
                  "too, for questions. What needs the screen waits until you unlock it. Your phone works either way.")

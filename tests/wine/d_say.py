@@ -29,6 +29,7 @@ def fake_move(client, config, png, ask):
     job = re.search(r"Job: (.*)", ask)[1]; jobs.append(job); whole.append(ask); return {"action": "done", "note": "Did " + job}, "claude"
 ns["task_move"] = fake_move
 class Talk:
+    ready = []
     def ask(s, message, model, timeout, on=None):
         t = json.loads(message)["message"]["content"][0]["text"].split("The user says: ")[1]; asks.append(t); time.sleep(.3)
         if ANS["boom"]: raise SystemError("boom")
@@ -131,7 +132,7 @@ def drive():
                 if words != "stop": r = q(phrase); check("  and does its thing: " + phrase, r, r)
             elif phrase == "guest mode": check("understood: " + phrase, ns["GUEST_ON"].fullmatch(words))  # (p_guest.py turns it on for real)
             elif fits == "call":
-                check("call phrase understood: " + phrase, ns["call_control"](phrase) or ns["thinks_again"](phrase, "User: x"), phrase)
+                check("call phrase understood: " + phrase, ns["call_control"](phrase) or ns["thinks_again"](phrase, "User: x") or ns["GOODBYE"].fullmatch(words), phrase)
             else:
                 ns["READING"].update(on=False, hushed=0.0); ns["QUIZ"]["on"] = False; ns["reading_hush"]()
                 ns["ATTACHED"].update(name="Essay.txt", text="Plants make food from light. " * 30)

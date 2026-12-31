@@ -32,6 +32,7 @@ def fake_move(client, config, png, ask):
     return {"action": "done", "note": "Did " + job}, "claude"
 ns["task_move"] = fake_move
 class Talk:
+    ready = []
     def ask(s, message, model, timeout, on=None):
         t = json.loads(message)["message"]["content"][0]["text"].split("The user says: ")[1]; asks.append(t); time.sleep(.3)
         if ANS["boom"]: raise SystemError("boom")

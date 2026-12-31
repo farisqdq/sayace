@@ -4,7 +4,7 @@ from pathlib import Path
 SRC = open(os.environ.get("APP", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "screen_answer.pyw")), encoding="utf-8").read()
 tree = ast.parse(SRC)
 start = SRC[:SRC.index("# ----- which model answers when the user talks")].count("\n")
-end = SRC[:SRC.index("def call_answer(words, context, call):")].count("\n")
+end = SRC[:SRC.index("def call_answer(words, context, call, room=False):")].count("\n")
 wanted = {"SECRET_TOKENS", "SECRET_PATTERNS", "STOP_WORDS", "CLAUDE_MODELS", "did"}
 body = [n for n in tree.body if (start < n.lineno <= end and not (isinstance(n, ast.Assign) and n.targets[0].id == "claude_once"))
         or (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in wanted)]

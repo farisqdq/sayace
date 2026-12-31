@@ -126,7 +126,7 @@ def drive():
         if os.environ.get("PART") == "1": [print("%d/%d END" % (sum(ok), len(ok)), flush=True), os._exit(0)]
         # 5. goes on after a pause, while the first half is being answered: put together
         del box.heard; asked = []
-        def slow(words, context, call): asked.append(words); time.sleep(4 if len(asked) == 1 else .3); ns["events"].put(("call_answer", (call, words, "Houston." if len(asked) > 1 else "New York.")))
+        def slow(words, context, call, room=False): asked.append(words); time.sleep(4 if len(asked) == 1 else .3); ns["events"].put(("call_answer", (call, words, "Houston." if len(asked) > 1 else "New York.")))
         ns["call_answer"] = slow; box.chat_log = []; ns["ECHO"]["said"].clear(); time.sleep(1); e1 = mic.play(lines["What is the biggest city"]); wait(lambda: asked, 9); mic.play(lines["in the state of Texas?"])
         wait(lambda: len(box.chat_log) >= 2, 14); time.sleep(4); replies = [i.get("text") for i in box.chat_log]; check("going on after a long pause: answered once, as one question", len(asked) == 2 and "city" in asked[1] and "Texas" in asked[1] and replies[-1] == "Houston." and "New York." not in replies, (asked, replies))
         # 6. thirty seconds of quiet and still there; words after it are heard
