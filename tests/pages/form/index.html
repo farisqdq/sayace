@@ -1,0 +1,17 @@
+<!doctype html><title>Field trip sign-up</title>
+<body style="font:16px sans-serif;margin:24px;width:860px"><h2>Field trip sign-up</h2><div id="box"></div>
+<p><button id="submit">Submit</button> <button id="pay">Pay now</button> <button id="del">Delete my account</button> <button id="next">Next page</button> <button id="swap">Other form</button> <a href="two.html">The second form</a></p>
+<script>
+// Every change is noted with its time, so a test can see what was done and when.
+window.log = [];
+const note = (what) => log.push([what, Date.now()]);
+const names = ["First name", "Last name", "Street", "City", "Zip code", "Phone", "School", "Teacher", "Emergency contact", "Emergency phone", "Allergies", "Shirt size"];
+function fields(list) {
+  box.innerHTML = list.map((n, i) => `<p><label>${n}<br><input name="f${i}" aria-label="${n}" style="width:380px;height:22px"></label></p>`).join("")
+    + "<p>Lunch: " + ["Turkey", "Veggie", "Ham"].map(x => `<label><input type=radio name=lunch value="${x}">${x}</label>`).join(" ") + "</p>";
+  for (const f of box.querySelectorAll("input")) f.addEventListener(f.type == "radio" ? "change" : "input", () => note((f.ariaLabel || "Lunch") + "=" + f.value));
+}
+fields(names);
+for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => note("clicked " + b.textContent));
+swap.addEventListener("click", () => setTimeout(() => fields(["Street name", "Pet", "Colour"]), 60));
+</script>

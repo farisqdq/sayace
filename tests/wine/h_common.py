@@ -25,7 +25,7 @@ def fake_move(client, config, png, ask):
     if callable(move):
         move = move()
     return move, "claude"
-ns["task_move"] = fake_move
+REAL_MOVE, ns["task_move"] = ns["task_move"], fake_move
 class Talk:
     ready = []
     def ask(s, message, model, timeout, on=None):

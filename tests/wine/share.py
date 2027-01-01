@@ -3,7 +3,7 @@ import sys, os, time, threading, ctypes, subprocess, re
 from ctypes import wintypes
 APP = os.environ["APP"]
 src = open(APP, encoding="utf-8").read()
-cut = src.index('if __name__ == "__main__"')
+cut = src.rindex('if __name__ == "__main__"')
 ns = {"__name__": "screen_answer", "__file__": APP}
 exec(compile(src[:cut], "screen_answer", "exec"), ns)
 u = ctypes.WinDLL("user32"); n = good = 0

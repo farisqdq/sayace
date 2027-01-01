@@ -25,6 +25,9 @@ at the same time, or more than three in all: the voice tests are timed, and a bu
 `unit/test_own.py`, `wine/p_name.py` and `E_OWN=1 wine/ear2.py` (through a real recording device) are a name of the user's own for Ace: what counts as it, what stays as it was said, and learning it.
 `wine/video.sh PREFIX DISPLAY` does the same through the whole app, and `wine/o_back.py` goes back a version for real, restart and all. `wine/p_guest.py` is guest mode: PART=0 then PART=1 on the same prefix (the second is Ace started again), and PART=2 on its own. `wine/q_room.py` is who a sentence in a call was meant for: what is left alone, what never is, goodbyes, and what was asked for just before something else was said (the rules alone: `unit/test_room.py`).
 
+`unit/test_early.py` and `wine/t_early.sh PREFIX DISPLAY` are about a job that acts while Claude is still writing: a real form in Chromium, what never starts early,
+and what happens when the page changes, Claude breaks off or the user speaks in the middle.
+
 `reports/` tests the problem reports. The first three need no Windows, only node, Playwright and Python; a stand-in keeps the
 reports in memory, so nothing reaches the real site.
 

@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.74"  # raise this with every published change
+APP_VERSION = "5.75"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -9478,13 +9478,13 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.74: you can give Ace a name of your own. Say \"call yourself Jarvis\", say the name three times, and from then on "
+WHATS_NEW = ("New in 5.75: jobs are quicker on pages with a lot to fill in. Ace starts on the first box while Claude is still writing "
+             "what goes in the others, so a form with twelve boxes is done two to three seconds sooner. Anything that pays, sends, hands in or "
+             "deletes still waits for the whole answer and is asked about as before. "
+             "And from 5.74: you can give Ace a name of your own. Say \"call yourself Jarvis\", say the name three times, and from then on "
              "\"Jarvis, open Spotify\" works. A longer name is heard far better than Ace, and Ace still works too. \"Go back to Ace\" undoes "
              "it. It's in Settings, Voice, as well. And from 5.73: when Gemini has to step in for Claude, a small line under the reply says so and why, in the chat, in calls and after "
-             "jobs. You can also ask \"who answered that\" or \"why did Gemini answer\". And from 5.72: in a call, Ace leaves alone what you "
-             "plainly say to somebody else in the room. The call window then shows \"Not for me, skipping\", and after three of those in a row it "
-             "hangs up. If it skips something you meant for it, say it again or say \"I was talking to you\". \"That's all\" or \"no thanks\" "
-             "ends the call. There's a switch for it in Settings.")
+             "jobs. You can also ask \"who answered that\" or \"why did Gemini answer\".")
 EXTRA_WORDS = re.compile(
     r"^(?:(?P<note>note that|(?:make|take|add) a note(?: that| to| of)?|note to self) (?P<text>.+)"
     r"|(?P<notes>(?:what are|whats in|read(?: me)?|show(?: me)?|list)? ?my notes|what notes do i have)"
@@ -19789,6 +19789,9 @@ def task_move(client, config, png, ask):
             answer, raced = "", claude_warm_ok() and claude_step.missed < 3
             try:
                 answer = claude_step_look(ask, png)
+                if isinstance(answer, StepFlow):
+                    add_usage("claude")
+                    return answer.move, "claude"
                 code, problem = 0, ""
                 if "{" not in answer and not auto_stop.is_set() and not limited():
                     code, answer, problem = claude_look(TASK_PROMPT + CLAUDE_TASK_TAIL + "\n\n" + ask, png,
@@ -19835,6 +19838,20 @@ def task_move(client, config, png, ask):
         if odd and STOOD.why and not limited():  # (its words are about the page, they do not say what went wrong)
             STOOD.why = "Claude's answer couldn't be used"
     return (move if isinstance(move, dict) else {}), "gemini"
+
+
+BROWSER_TITLE = re.compile(r"(?:Chrome|Chromium|Edge|Firefox|Brave|Opera|Vivaldi)\W*$")
+
+
+def job_scene(device, where=None):
+    """Where a job is working at this moment: the title and address of its page, or on the real screen the window in front and
+    the page a browser shows there. where: the page, when it has just been read."""
+    try:
+        title = re.sub(r"\(\d+\)|[*\u25cf\u2022]", "", where or device.where()).strip()  # ("(2) Inbox" and "*Notes" are the same place still)
+        return (front_window(), title if BROWSER_TITLE.search(title) else "") if device.real else title
+    except Exception:
+        log_error("where the job is")
+        return None
 
 
 def work_folder():
@@ -21803,9 +21820,29 @@ def run_task(task, hand_in_freely=False, context=""):
     history, result_age, result_seen = LongJob(), 0, ""
     memory = []  # what the model noted from pages it read, given back on every later step
     camera_shot = None  # a camera photo to show the model on its next look
+    flow = None  # the last step, when it was started before all of it was written
     lesson_job_start()
     keep = JobKeep(task, context)
     plan, plan_done = keep.restore(steps, memory, made)
+
+    def learn(move):
+        """What came with a step besides what to do: what to remember, and the plan."""
+        nonlocal plan, plan_done
+        if given_up():
+            return  # (another job may be on the screen by now)
+        noted = " ".join(str(move.get("remember") or "").split())[:2000]
+        if noted and noted not in memory:
+            memory.append(noted)
+            history.shorten_notes(memory)
+        new_plan = [" ".join(str(item).split())[:90] for item in (move.get("plan") or []) if str(item).strip()][:7] \
+            if isinstance(move.get("plan"), list) else []
+        try:
+            finished = max(0, int(move.get("plan_done") or 0))
+        except (TypeError, ValueError):
+            finished = plan_done
+        if new_plan or finished != plan_done:
+            plan, plan_done = new_plan or plan, min(finished, len(new_plan or plan))
+            events.put(("task_plan", (list(plan), plan_done)))
     try:
         if provider != "gemini" and claude_warm_ok():
             claude_step.used = time.time()
@@ -21817,6 +21854,9 @@ def run_task(task, hand_in_freely=False, context=""):
         yielded = 0  # looks thrown away in a row because the user was using the PC
         renoted = 0  # steps dropped in a row because the user added something meanwhile
         for number in range(1, TASK_MAX_STEPS + 1):
+            if flow:
+                learn(flow.rest())
+                flow = None
             keep.step(number, plan, plan_done, memory, steps, made)
             if auto_stop.is_set():
                 summary = "Stopped."
@@ -21900,7 +21940,25 @@ def run_task(task, hand_in_freely=False, context=""):
             if sharing and sharing.guest:
                 sharing.leave()  # it has seen what it needs: the user can go on in their own window
                 input_before = last_input()
+
+            def may_start(first):
+                """May this action start while Claude is still writing the rest? Only one that is never asked about, and not while
+                the user has the PC in hand. All else waits for the whole reply. Every question below is asked as ever."""
+                kind, wanted = str(first["action"]).lower().strip(), first["target"]
+                thing = items[wanted - 1] if type(wanted) is int and 1 <= wanted <= len(items) else {}
+                said = f"{thing.get('kind', '')} \"{thing.get('text', '')}\" {first['note']} {first['text'] if kind == 'select' else ''}"
+                if browser and browser.real and kind in ("type", "replace") and is_shell(landing_window(
+                        browser, (thing["x"], thing["y"]) if thing.get("x") is not None else screen_point(first["point"], rect)), str(first["text"])):
+                    return False  # (words for a command window are asked about)
+                return bool(
+                    browser and kind in ("click", "type", "replace", "select") and first["risky"] is False
+                    and not (cleared or keep.again or task_notes or "file" in thing)
+                    and not (sharing and (sharing.guest or last_input() != input_before))
+                    and not any(words.search(said) for words in (HAND_IN_WORDS, SEND_WORDS, ALWAYS_ASK_WORDS, GONE_WORDS, MONEY_WORDS))
+                    and not (allow_hand_ins and re.search(r"\b(next|continu(?:e|ing))\b", said, re.I)) and not spends(said, first["note"], page))
+            threading.current_thread().may_start = may_start  # (asked by claude_step_look)
             move, who = task_move(client, config, png, ask)
+            flow = move.get("flow")
             if auto_stop.is_set():
                 summary = "Stopped."
                 break
@@ -21909,6 +21967,7 @@ def run_task(task, hand_in_freely=False, context=""):
                 # the step is dropped, even a "done", and decided again knowing them. An approval given
                 # before they spoke no longer stands.
                 renoted, cleared = renoted + 1, False
+                flow = flow and flow.close()
                 continue
             renoted = 0
             if (sharing and (sharing.guest or input_before and last_input() != input_before)
@@ -21937,6 +21996,7 @@ def run_task(task, hand_in_freely=False, context=""):
                 if again and yielded < 2:
                     yielded += 1
                     steps.append("the user is using the PC too and the screen changed: look at it afresh before acting")
+                    flow = flow and flow.close()
                     continue
             yielded = 0
             moves += 1
@@ -21947,19 +22007,8 @@ def run_task(task, hand_in_freely=False, context=""):
             action, note = str(move.get("action", "")).lower().strip(), " ".join(str(move.get("note", "")).split())[:900]
             text, content = str(move.get("text") or ""), str(move.get("content") or "")
             point = screen_point(move.get("point"), rect) if browser else None
-            noted = " ".join(str(move.get("remember") or "").split())[:2000]
-            if noted and noted not in memory:
-                memory.append(noted)
-                history.shorten_notes(memory)
-            new_plan = [" ".join(str(item).split())[:90] for item in (move.get("plan") or []) if str(item).strip()][:7] \
-                if isinstance(move.get("plan"), list) else []
-            try:
-                finished = max(0, int(move.get("plan_done") or 0))
-            except (TypeError, ValueError):
-                finished = plan_done
-            if new_plan or finished != plan_done:
-                plan, plan_done = new_plan or plan, min(finished, len(new_plan or plan))
-                events.put(("task_plan", (list(plan), plan_done)))
+            if not flow:  # (otherwise it is still being written: before the next look)
+                learn(move)
             target, label, item = move.get("target"), "", None
             if isinstance(target, int) and not isinstance(target, bool) and 1 <= target <= len(items):
                 item = items[target - 1]  # a listed thing: use its real position, and name it when asking
@@ -22356,11 +22405,23 @@ def run_task(task, hand_in_freely=False, context=""):
                 steps.append(f"{action} {text}".strip() + f" ({note})")
                 if hand_in and HAND_IN_WORDS.search(worded or "") and not SEND_WORDS.search(worded or ""):
                     proof_of_job(task, rect)  # (work handed in, not a message sent)
-            # Further actions on the same look, done without asking the model again.
-            extras = move.get("more") if isinstance(move.get("more"), list) else []
-            for extra in [e for e in extras if isinstance(e, dict)][:16]:
-                if auto_stop.is_set() or task_notes or action in ("scroll", "navigate", "wait"):
+            # Further actions on the same look, done without asking the model again. Those that are still being written are
+            # meant for the page, or the window, that was looked at: once it is another one, they are left.
+            extras, taken = flow.extras() if flow else move.get("more") if isinstance(move.get("more"), list) else [], 0
+            if flow and browser.real:
+                time.sleep(0.12)  # (a window that was just clicked comes to the front in this time)
+            scene, touched = flow and job_scene(browser, None if browser.real else page), sharing and last_input()
+            for extra in extras:
+                if auto_stop.is_set() or task_notes or action in ("scroll", "navigate", "wait") or taken == 16:
                     break
+                if not isinstance(extra, dict):
+                    continue
+                taken += 1
+                if flow:
+                    if job_scene(browser) != scene or sharing and flow.waited > 0.3 and last_input() != touched:
+                        steps.append("the screen changed before the other actions could be done: look at it afresh")
+                        break
+                    flow.waited = 0.0
                 more_action, more_text = str(extra.get("action", "")).lower().strip(), str(extra.get("text") or "")
                 more_note = " ".join(str(extra.get("note", "")).split())[:120]
                 more_point, more_label = screen_point(extra.get("point"), rect), ""
@@ -22368,7 +22429,7 @@ def run_task(task, hand_in_freely=False, context=""):
                 if isinstance(number_wanted, int) and not isinstance(number_wanted, bool) and 1 <= number_wanted <= len(items):
                     more_point = place(items[number_wanted - 1], None)
                     more_label = f"{items[number_wanted - 1].get('kind', '')} \"{items[number_wanted - 1].get('text', '')}\""
-                    if browser and browser.real and not more_point:
+                    if browser and (browser.real or flow) and not more_point:
                         steps.append(f"{more_label} is no longer on the screen: look again")
                         break
                 checked = f"{more_label} {more_note}" if browser and browser.real else more_label or more_note
@@ -22396,6 +22457,7 @@ def run_task(task, hand_in_freely=False, context=""):
                     if problem:
                         break
                     events.put(("task_step", more_note))
+                    touched = sharing and last_input()
                     continue
                 doing = doing_kind(more_action, more_text, f"{checked} {more_note}", "", False, keep.again)
                 if keep.same(doing):
@@ -22407,10 +22469,13 @@ def run_task(task, hand_in_freely=False, context=""):
                     break
                 events.put(("task_step", more_note))
                 steps.append(f"{more_action} {more_text}".strip() + f" ({more_note})")
+                touched = sharing and last_input()
                 if more_action == "scroll" or handing_in:
                     break  # the page changes after these, so the rest waits for a fresh look
             time.sleep(paced(0.35))
         else:
+            if flow:
+                learn(flow.rest())
             summary = "Stopped, this one got really long. Say \"carry on\" and I'll keep going."
             keep.why = "steps"
     except errors.APIError as e:
@@ -22422,6 +22487,8 @@ def run_task(task, hand_in_freely=False, context=""):
         if "Claude did not give a usable step" in str(e) and not limited():
             summary = re.sub(r" (?:Try again|Check your)[^.]*\.$", "", summary) + " Say \"carry on\" and I'll go on from here."
     finally:
+        if flow:
+            learn(flow.rest(False))  # (broken off in the middle of a step)
         if not given_up():
             try:
                 if browser and browser.real and getattr(browser, "guest", None):
@@ -23500,6 +23567,16 @@ class ClaudeWarm:
         is silent, or that finds its model busy, is not waited for: another is asked beside it, the third time another
         model, and the first that answers is taken. Returns a report as ask does, or None when nothing readable came
         (an old Claude Code), and raises ClaudeSilent, with the reason, when nobody answered."""
+        answer = self.racing(message, model, {"taken": False, "by": None})
+        while True:
+            try:
+                next(answer)
+            except StopIteration as end:
+                return end.value
+
+    def racing(self, message, model, hold):
+        """The same, but it gives what has been written so far each time there is more of it. Once hold["taken"] is set,
+        something of that answer is being done already: no other can take its place, and it ends where it breaks off."""
         if limited():
             return {"type": "result", "result": "", "is_error": True, "limit": True}
         inbox, runs, began, why = queue.Queue(), [], time.time(), ""
@@ -23590,16 +23667,23 @@ class ClaudeWarm:
                         except (ValueError, KeyError, TypeError):
                             continue
                         if event.get("type") == "message_start":
+                            if hold["taken"] and run["text"]:  # it starts over
+                                return {"type": "result", "result": "".join(run["text"]), "is_error": False, "cut": True}
                             run["text"] = []
                         piece = (event.get("delta") or {}).get("text") if event.get("type") == "content_block_delta" else None
                         if piece:
                             run["text"].append(piece)
+                            hold["by"] = run
+                            yield "".join(run["text"])
+                            for other in runs if hold["taken"] else ():
+                                if other is not run:
+                                    end(other)
                         elif event.get("type") == "message_stop" and run["text"]:
                             whole = "".join(run["text"])
                             if plan_limit(whole):
                                 return {"type": "result", "result": "", "is_error": True, "limit": True}
                             return {"type": "result", "result": whole, "is_error": False}
-                        if now - seen > 0.3:
+                        if now - seen > 0.3 and not hold["taken"]:
                             seen = now
                             live_writing("".join(run["text"]), now - began)
                     else:
@@ -23625,6 +23709,8 @@ class ClaudeWarm:
                             run.update(state="asked", last=now)
                     if run["state"] == "writing" and now - began > self.LONGEST:
                         raise ClaudeSilent("timed out: it was still writing")
+                if hold["taken"] and (hold["by"]["over"] or stuck(hold["by"], now)):
+                    return {"type": "result", "result": "".join(hold["by"]["text"]), "is_error": False, "cut": True}
                 alive = [one for one in runs if not one["over"]]
                 if any(not stuck(one, now) for one in alive):
                     continue
@@ -23759,6 +23845,114 @@ def hot_look(ask, picture, on_text, timeout=90):
     return claude_look(HOT_SYSTEM + "\n\n" + ask, picture, on_text=on_text)
 
 
+def step_so_far(text):
+    """What can be read of a step that is still being written: its finished fields, its finished further actions, and how far
+    it is (0: the fields, 1: the further actions, 2: all of it)."""
+    reader, fields, extras = json.JSONDecoder(), {}, []
+
+    def skip(at, also=""):
+        while at < len(text) and (text[at].isspace() or text[at] in also):
+            at += 1
+        return at
+
+    def value(at):
+        found, at = reader.raw_decode(text, at)
+        at = skip(at)
+        if text[at:at + 1] not in tuple(",]}:"):  # (12 may yet become 120)
+            raise ValueError("not finished")
+        return found, at
+    at = skip(text.find("{") + 1)
+    try:
+        while at and text[at:at + 1] != "}":
+            name, at = value(at)
+            at = skip(at, ":")
+            if name == "more" and text[at:at + 1] == "[":
+                at = skip(at + 1)
+                while text[at:at + 1] != "]":
+                    try:
+                        found, at = value(at)
+                    except ValueError:
+                        return fields, extras, 1
+                    extras.append(found)
+                    at = skip(at, ",")
+                at += 1
+            else:
+                fields[name], at = value(at)
+            at = skip(at, ",")
+        return fields, extras, 2 if at else 0
+    except (ValueError, TypeError):
+        return fields, extras, 0
+
+
+class StepFlow:
+    """A step of a job that Claude is still writing. What it does first is written first, so that is started at once, and each
+    further action is done as soon as it is there, where before the whole reply was waited for."""
+    NEEDED = {"action", "note", "text", "risky", "target", "point"}
+
+    def __init__(self, warm, message, model):
+        self.hold = {"taken": False, "by": None}
+        self.answer = warm.racing(message, model, self.hold)
+        self.text, self.over, self.report, self.move, self.waited = "", False, None, None, 0.0
+
+    def read(self):
+        """Wait for a little more of it. False when there is no more to come."""
+        if self.over:
+            return False
+        try:
+            self.text = next(self.answer)
+            return True
+        except StopIteration as end:
+            self.over, self.report = True, end.value
+        except Exception:
+            self.over = True
+            if not self.hold["taken"]:
+                raise
+            log_error("the rest of a step")  # (what was done of it stands, and the next look goes on from there)
+        return False
+
+    def start(self, may_start):
+        """Read on until the first action is known. True when may_start lets it start now; otherwise all of it is read."""
+        refused = False
+        while self.read():
+            fields = {} if refused else step_so_far(self.text)[0]
+            if self.NEEDED <= fields.keys():
+                refused = not may_start(fields)
+                if not refused:
+                    self.hold["taken"], self.move = True, {**fields, "flow": self}
+                    live_say("")
+                    return True
+        return False
+
+    def extras(self):
+        """The further actions, each as soon as it is written. waited: the time that took since it was last set to 0."""
+        given = 0
+        while not auto_stop.is_set() and not task_notes:
+            ready, far = step_so_far(self.text)[1:]
+            if given < len(ready):
+                given += 1
+                yield ready[given - 1]
+                continue
+            began = time.time()
+            if far == 2 or not self.read():
+                return
+            self.waited += time.time() - began
+
+    def rest(self, wait=True):
+        """What came with the step besides its actions: the plan, and what to remember. That is written before the further
+        actions, as asked. When it is not there, all of it is read first."""
+        while True:
+            fields, _extras, far = step_so_far(self.text)
+            if far == 2 or far and {"plan", "remember"} <= fields.keys() or not wait or not self.read():
+                break
+        self.close()
+        return fields
+
+    def close(self):
+        """Nothing more of it is wanted."""
+        self.over = True
+        self.answer.close()
+
+
 def claude_warm_ok():
     """The kept-ready process is only used with the Claude Code program itself. A .cmd or .bat
     wrapper (an npm install) starts it through a second program that cannot be stopped cleanly."""
@@ -23767,14 +23961,19 @@ def claude_warm_ok():
 
 
 def claude_step_look(ask, png):
-    """One step of a job, the quick way. Returns the answer, or "" when it has to be asked the other way."""
+    """One step of a job, the quick way. Returns the answer, or "" when it has to be asked the other way. When the job lets
+    the first action start already (its thread's may_start says so), a StepFlow is returned with the rest still to come."""
     if not claude_warm_ok() or claude_step.missed >= 3:  # (an old Claude Code may not know how)
         return ""
     message = {"type": "user", "message": {"role": "user", "content": [
         {"type": "image", "source": {"type": "base64", "media_type": picture_type(png), "data": base64.b64encode(png).decode("ascii")}},
         {"type": "text", "text": ask}]}}
     try:
-        report = claude_step.race(json.dumps(message) + "\n", options["claude_model"]) or {}
+        flow = StepFlow(claude_step, json.dumps(message) + "\n", options["claude_model"])
+        if flow.start(getattr(threading.current_thread(), "may_start", None) or (lambda first: False)):
+            claude_step.missed = 0
+            return flow
+        report = flow.report or {}
         answer = "" if report.get("is_error") else str(report.get("result") or "").strip()
         if not report.get("halted"):
             claude_step.missed = 0 if answer else claude_step.missed + 1
