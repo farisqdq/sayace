@@ -20,8 +20,8 @@ class Think(Talk):
     """The careful one, for "are you sure"."""
     asked = []
     def ask(self, *a): Think.asked.append(a); return {"result": "No, it was 18."}
-ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "locked_out"],
-          {"threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
+ns = load(["Ahead", "talk_model", "talk_ask", "EarlyLook", "own_name", "own_heard", "own_find", "name_words", "locked_out"],
+          {"wake": {}, "threading": threading, "time": time, "json": json, "re": re, "collections": collections, "log_error": lambda *a: None,
            "claude_talk": Talk(), "CALL": {"on": True, "muted": False}, "EAR": {"barge": False, "keyed": False}, "speech_ready": lambda: True,
            "options": {"ears": "auto", "calls": True, "locked_voice": False, "talk_model": "haiku"}, "pc_locked": lambda: True, "talk_foreign": lambda: foreign[0],
            "talk_question": lambda words, context, room=False: ("opus" if words.startswith("ask opus") else "haiku", words), "claude_once": Talk(), "claude_think": Think(), "THINK_ASK": "(think harder)"})

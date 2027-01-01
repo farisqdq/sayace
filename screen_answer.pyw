@@ -51,7 +51,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageStat, ImageTk
 
-APP_VERSION = "5.73"  # raise this with every published change
+APP_VERSION = "5.74"  # raise this with every published change
 UPDATE_URL = "https://screen-answer-updates.vercel.app/screen_answer.txt"
 UPDATE_CHECK_SECONDS = 30
 MODEL = "gemini-3.8-flash"  # any model id your key can use
@@ -303,6 +303,9 @@ options = {
     "ear_speed": 0.0,          # how long the bigger model takes on this PC for each second of sound (0: not measured yet)
     "ear_timed": 0.0,          # when that was last measured
     "my_words": [],            # names and words the speech model gets wrong, spelled the user's way
+    "own_name": "",            # what the user calls Ace, when that is something else
+    "own_spelled": [],         # how that name was written down when they said it, where that was something else
+    "own_also": True,          # "Ace" still works beside it
     "never_look": [],          # sites and apps Ace never looks at, clicks or types in: ["chase.com", "KeePass"]
     "sites": {},               # names the user gave to web pages: {"class site": "https://..."}
     "bookmarks": True,         # "open Housecall Pro" opens the browser bookmark of that name
@@ -3206,7 +3209,7 @@ def hearing_hint():
                     and not re.search(r"uninstall|help|readme|documentation|setup|website|license", name, re.I)},
                    key=len)[:45]
     mine = [word for word in options["my_words"] if word][:30]
-    return ("Ace is a voice assistant on a Windows PC. Apps: "
+    return ((own_name() or "Ace") + " is a voice assistant on a Windows PC. Apps: "
             + ", ".join((names[:28] if mine else names) or ["Spotify", "Google Chrome", "Discord", "Steam", "Notepad", "File Explorer"])
             + "." + (" Names: " + ", ".join(mine) + "." if mine else ""))
 
@@ -3229,13 +3232,20 @@ def sounds_like(word):
     return re.sub(r"(.)\1+", r"\1", word[:1] + re.sub(r"[aeiouhw]", "", word[1:]))
 
 
+def word_near(got, want):
+    """Is this (small letters only) most likely the other word, heard a little wrong?"""
+    import difflib
+    alike = difflib.SequenceMatcher(None, got, want).ratio()
+    return (len(got) >= 4 and got[0] == want[0] and abs(len(got) - len(want)) <= 2
+            and (alike >= 0.8 or sounds_like(got) == sounds_like(want) and len(sounds_like(want)) >= 3 and alike >= 0.6))
+
+
 def fix_words(text):
     """Write the user's own words the way they spell them: a name on their list that was heard as something
     that sounds nearly the same comes out as listed. Everyday words are left alone."""
     mine = [word.strip() for word in options["my_words"] if len(re.sub(r"[^a-z0-9]", "", word.lower())) >= 3]
     if not mine or not text:
         return text
-    import difflib
     for listed in mine:
         want, sizes = re.sub(r"[^a-z0-9]", "", listed.lower()), {len(listed.split()), len(listed.split()) + 1}
         spots = [found for found in re.finditer(r"[A-Za-z0-9']+", text)]
@@ -3245,11 +3255,7 @@ def fix_words(text):
                 heard = text[spots[at].start():spots[at + size - 1].end()]
                 got = re.sub(r"[^a-z0-9]", "", heard.lower())
                 same = got == want
-                near = (len(got) >= 4 and got[0] == want[0] and abs(len(got) - len(want)) <= 2
-                        and not (size == 1 and got in COMMON_WORDS)
-                        and (difflib.SequenceMatcher(None, got, want).ratio() >= 0.8
-                             or sounds_like(got) == sounds_like(want) and len(sounds_like(want)) >= 3
-                             and difflib.SequenceMatcher(None, got, want).ratio() >= 0.6))
+                near = not (size == 1 and got in COMMON_WORDS) and word_near(got, want)
                 if same and heard == listed:
                     done = True
                     break
@@ -3647,9 +3653,9 @@ def name_near(path, retry=False):
     """Outside a call only the name matters, and it comes first. So only the start is looked at, and the rest is written out
     only after this says yes. Returns what it made out when the name is in it, else "". A quick look that comes out garbled
     counts as yes too, and the full one decides. retry: this is a part of a recording that was looked at already."""
-    said = quick_words(path, NAME_HINT)
-    if WAKE_NEAR.fullmatch(said) and wav_seconds(path) < 2.9:
-        again = quick_words(path, NAME_HINT_2)
+    said = name_words(path)
+    if own_ace() and WAKE_NEAR.fullmatch(said) and wav_seconds(path) < 2.9:
+        again = name_words(path, again=True)
         twice = not retry and WAKE_TWICE.fullmatch(said) and time.time() - wake.get("near", 0.0) < 5
         if not retry:
             wake["near"] = time.time() if WAKE_TWICE.fullmatch(said) and not twice else 0.0
@@ -5265,7 +5271,7 @@ class EarlyLook:
             words = phone_words(self.sound)
             if self.upto != self.heard_to:
                 return  # they have gone on meanwhile
-            self.words, plain = words, tidy_said(words)
+            self.words, plain = words, own_heard(tidy_said(words))
             if plain and to_ace(plain):
                 CALL["named"] = CALL["turns"] + 1
             if plain and not only_name(plain):
@@ -5295,7 +5301,7 @@ class EarlyLook:
         wav_store(path, self.sound)
         self.tries += 1
         upto = self.upto
-        said = quick_words(path, NAME_HINT)
+        said = name_words(path)
         if wake_heard(said) is not None and said_once(said) == said:
             # Only the name: unless they say more, that is all there is to write down. (Written out once more, so short a sound
             # now and then came back as nonsense, which was then answered.)
@@ -5594,6 +5600,330 @@ def after_name(said):
     return rest if len(rest.split()) >= 2 else ""
 
 
+DICTATING = {"on": False}  # what is said is typed into the window in front, the way it was said
+
+
+# ----- a name of the user's own. "Ace" is one short syllable, and about one in five is written down as something else. A name
+# of two syllables or more is hardly ever missed (measured in 5.74 with 20 voices: "Jarvis" 160 times out of 160). Where sound
+# becomes words the name is turned into "Ace", and everything after that goes on as it always has. -----
+OWN_GREET = r"(?:hey|hay|hi|hello|he|okay|ok|yo|oh|a|you['\u2019]?re|your|you|um|uh)"
+OWN_LEAD = r"(?:no|yes|yeah|yep|nope|so|and|but|wait|well|stop|thanks|thank you)"  # these mean something: they stay
+# Words people say all day: taken as a name they would wake Ace by accident, so after one of them there has to be a request.
+OWN_EVERYDAY = set(
+    "monday tuesday wednesday thursday friday saturday sunday january february march april june july august september october november "
+    "december computer buddy boss dude bro friend man girl boy baby honey sir king chief doctor mom dad mum home music light lights house "
+    "game phone amazon max nick mark grace hope joy rose amber jack bill frank summer winter autumn star sky sunny angel master "
+    "captain coach teacher robot jarvis's".split())
+OWN_OTHERS = {"alexa": "An Amazon speaker", "siri": "An iPhone", "google": "An Android phone", "cortana": "Windows' old assistant",
+              "bixby": "A Samsung phone"}
+# Said to Ace these already do something, so none of them can be its name.
+OWN_TAKEN = set("mute unmute quiet louder softer pause resume next back again cancel undo redo snooze dictate quiz bye goodbye hey hello "
+                "yes yeah yep yup nope nah sure right left here there where why who whose never maybe help wait hold done soon anyway shortly instead wrong names crap cute nice cool great good bad please thanks sorry later tomorrow today tonight yesterday crazy stupid dumb nothing something anything".split())
+
+
+def own_name():
+    """What the user calls Ace ("Jarvis"), or "" when that is Ace."""
+    name = options.get("own_name", "")
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z]{2,16}(?: [A-Za-z]{2,16})?", name) else ""
+
+
+def own_ace():
+    """Is it still called by the name Ace?"""
+    return not own_name() or bool(options.get("own_also", True))
+
+
+def own_names():
+    """What it listens for, for a line on screen: "Ace", or "Jarvis" and "Ace"."""
+    return " or ".join(f'"{name}"' for name in (own_name(), "Ace" if own_ace() else "") if name)
+
+
+def own_hint(again=False):
+    """What is likely to be said, for the quick look. (Without the name Ace: with both in it, Ace was heard half the time.)"""
+    name = own_name()
+    return f"{name}! Hey {name}! Yo {name}! {name}? Hi {name}." if again else \
+        f"The assistant is called {name}. People say: {name}. Hey {name}. Yo {name}. Okay {name}."
+
+
+def own_button(rest):
+    """Is this all somebody says to stop it, or to press one of the call's buttons?"""
+    return bool(STOP_WORDS.fullmatch(say_plain(rest)) or call_control(rest))
+
+
+def own_asked(rest):
+    """After the name: does this go on as something said to it? ("Max, bring it" and "Max can you", and not "Max can't come")"""
+    return bool(own_button(rest) or ASKS.match(rest) and not re.match(r"\W*(?:will|would|could|can)\b(?!\W+(?:you|i|we)\b)", rest, re.I))
+
+
+def own_find(text, loose=False, exact=False):
+    """Where the user's own name for Ace is at the start of this: (what comes before it, was it greeted, where it ends), or None.
+    loose: nothing but the name is listened for, so it counts as soon as it is there. Otherwise, and always for an everyday word,
+    it has to be said to Ace: "Friday, open Spotify" and not "Friday is fine". exact: only as it is spelled, or was learned."""
+    name = own_name()
+    if not name or not text:
+        return None
+    lead = re.match(rf"\W*(?:{OWN_LEAD}\W+)?", text, re.I).end()
+    hey = re.compile(rf"{OWN_GREET}\W+", re.I).match(text, lead)
+    for start in dict.fromkeys((hey.end() if hey else lead, lead, re.match(r"\W*", text).end())):
+        spots = list(re.finditer(r"[^\W_]+", text[start:start + 60]))
+        for size in (len(name.split()), len(name.split()) + 1, 1):
+            if len(spots) < size or spots[0].start():
+                continue
+            got = re.sub(r"[^a-z0-9]", "", text[start:start + spots[size - 1].end()].lower())
+            want = name.replace(" ", "").lower()
+            if not (got == want or got in [one.replace(" ", "") for one in options.get("own_spelled") or []]
+                    or not exact and got not in COMMON_WORDS and got not in OWN_EVERYDAY and word_near(got, want)):
+                continue
+            end, greeted = start + spots[size - 1].end(), bool(hey) and start == hey.end()
+            rest = text[end:]
+            if (loose and want not in OWN_EVERYDAY or greeted or not re.search(r"\w", rest) or own_asked(rest)
+                    # (a comma after it, but not the one in "Max, Sarah and Tom")
+                    or re.match(r"\s*[,.!?:;]", rest) and not re.match(r"\s*,\s*[A-Z]\w*(?:,| and\b| or\b)", rest)):
+                return text[:lead] if start >= lead else text[:start], greeted, end
+    return None
+
+
+def own_heard(text, loose=False):
+    """What was made out, with the user's own name for Ace written as "Ace"."""
+    found = own_find(text, loose)
+    if found:
+        return found[0] + ("Hey " if found[1] else "") + "Ace" + text[found[2]:]
+    last = re.search(rf"[\s,]\s*{own_name()}\W*$", text, re.I) if own_name() and text else None
+    return text[:last.start()] + ", Ace." if last and own_button(text[:last.start()]) else text  # ("Stop it, Jarvis.")
+
+
+def own_typed(text):
+    """A typed line without the name in front ("Jarvis, open Spotify"). One about somebody of that name stays as it is."""
+    found = own_find(text, exact=True)
+    rest = re.sub(r"^[\s,.!:;]+", "", text[found[2]:]) if found else ""
+    return rest if re.search(r"\w", rest) and not re.search(r"\w", found[0]) and (
+        found[1] or re.match(r"\s*[,:]", text[found[2]:]) and own_asked(rest)) else text
+
+
+# What "Ace" turns into while another name is expected: then it is looked at once more the way it is without that name.
+OWN_BESIDE = re.compile(WAKE_NEAR.pattern[:-len(r"\W*")] + r"\b|\W*you(?:['\u2019]?(?:re|ll)|r)?\W+(?:a|ace)\b", re.I)
+
+
+def name_words(path, again=False):
+    """The quick look for the name, with their own name for it written as "Ace". (Measured in 5.74 beside "Jarvis": Ace is heard as
+    often as without it, and nothing in 74 beginnings of sentences read by real people was taken for either.)"""
+    wake.pop("said", None)
+    ace = NAME_HINT_2 if again else NAME_HINT
+    if not own_name():
+        return quick_words(path, ace)
+    said = quick_words(path, own_hint(again))
+    mine = own_heard(said, loose=True)
+    if mine != said and only_name(mine) and not again:
+        # A short sound now and then comes back as the very name that was expected. A second look tells (all 139 real ones stayed).
+        said = quick_words(path, own_hint(True))
+        mine = own_heard(said, loose=True)
+    wake["said"] = said
+    if mine != said:
+        return mine
+    if wake_heard(said) is not None:
+        return said if own_ace() else ""
+    if own_ace() and (again or OWN_BESIDE.match(said) or WAKE_SLIP.match(said)):
+        said = wake["said"] = quick_words(path, ace)
+    return said
+
+
+def own_fault(name):
+    """Why this can't be the name, or ""."""
+    plain = say_plain(name)
+    if not re.fullmatch(r"[A-Za-z]{2,16}(?: [A-Za-z]{2,16})?", name) or len(plain) < 3:
+        return "That one won't work. Pick one or two words with only letters in them, like Jarvis."
+    if any(word in COMMON_WORDS or word in OWN_TAKEN for word in plain.split()) or STOP_WORDS.fullmatch(plain) or call_control(plain) or plain in NOT_WORDS:
+        return f"You say \"{name}\" all the time, so I'd wake up by accident. Pick something you don't say to anybody else, like Jarvis."
+    return ""
+
+
+def own_set(name, learn=True):
+    """Take this as the name, and learn how it sounds from them. Returns what to say back."""
+    import unicodedata
+    name = " ".join("".join(one for one in unicodedata.normalize("NFKD", str(name)) if not unicodedata.combining(one)).split())
+    if name.lower() in ("", "ace"):
+        had = own_name()
+        options.update(own_name="", own_spelled=[], own_also=True)
+        save_settings()
+        set_wake(options["wake"])
+        return f"Okay, I'm Ace again, and I don't listen to {had} anymore." if had else "I'm Ace already."
+    fault = own_fault(name)
+    if fault:
+        return fault
+    name = " ".join(word if re.search(r"[A-Z]", word) and not word.isupper() else word.capitalize() for word in name.split())
+    if name != own_name():
+        options.update(own_name=name, own_spelled=[], own_also=True)
+    save_settings()
+    set_wake(options["wake"])
+    plain = name.lower()
+    more = (f" {OWN_OTHERS[plain]} answers to that too." if plain in OWN_OTHERS else
+            " It's a word people say, so after it I wait for a question or something to do." if plain in OWN_EVERYDAY else
+            " It's short, and a longer name is easier for me to hear." if len(re.findall(r"[aeiouy]+", re.sub(r"(?<=[^aeiouy])e$", "", plain))) < 2 else "")
+    if not options["wake"]:
+        more += " The wake word is off, so turn it on in Settings, Voice."
+    elif learn and speech_ready() and not options["safe"] and getattr(threading.current_thread(), "phone", None) is None:
+        return own_learn(f"Okay, I'm {name} now.{more}")
+    return f"Okay, I'm {name} now.{more} \"Ace\" still works too."
+
+
+def own_spelling(raw):
+    """How they say the name was written down as something else: that spelling, when it is near enough to go by, or ""."""
+    import difflib
+    plain = re.sub(r"^(?:hey|hi|okay|ok|yo) ", "", say_plain(raw))
+    words, want = plain.split(), own_name().lower()
+    if not 1 <= len(words) <= len(want.split()) + 1 or len(plain) < 3 or plain in NOT_WORDS or plain in CALL_NOISE or any(
+            word in COMMON_WORDS or word in OWN_TAKEN or word in OWN_EVERYDAY for word in words):
+        return ""
+    near = difflib.SequenceMatcher(None, plain.replace(" ", ""), want.replace(" ", "")).ratio() >= 0.5
+    return plain if near or sounds_like(plain) == sounds_like(want) else ""
+
+
+def own_pieces(path):
+    """One recording of a word said a few times, cut at the quiet in between: a list of wave files."""
+    data = wav_sound(path)
+    numbers = memoryview(data).cast("h")
+    steps = [max(map(abs, numbers[at:at + 800:3]), default=0) for at in range(0, len(numbers) - 400, 800)]  # (a twentieth of a second)
+    bar = max(3 * (sorted(steps)[len(steps) // 5] + 20), 0.08 * sorted(steps)[-min(4, len(steps))]) if steps else 0
+    spans = []
+    for at, level in enumerate(steps):
+        if level > bar:
+            if spans and at - spans[-1][1] <= 7:
+                spans[-1][1] = at
+            else:
+                spans.append([at, at])
+    kept = []
+    for first, last in [span for span in spans if span[1] - span[0] >= 2][:6]:
+        kept.append(Path(path).with_name(f"sa_name{len(kept)}.wav"))
+        wav_store(kept[-1], data[max(0, first - 6) * 1600:(last + 8) * 1600])
+    return kept
+
+
+def own_learn(lead=""):
+    """They say the name three times, and what comes out of it is kept. Returns what to say back."""
+    name = own_name()
+    if getattr(threading.current_thread(), "phone", None) is not None:
+        return "Ask me that at your PC, so I hear you through its microphone."
+    if not name:
+        return "You call me Ace. To give me another name, say: call yourself Jarvis."
+    lead = lead and lead + " "
+    if not speech_ready():
+        return lead + "The good ears are still being downloaded. Ask me again when they're here."
+    if auto_running or busy.is_set() or MIC_TEST["on"] or mic_busy.is_set():
+        return lead + "When you have a moment, say \"learn how I say your name\"."
+    MIC_TEST["on"], ask = True, f"Now say {name} three times, with a little pause in between."
+    aloud = not quiet_now() and (not CALL["on"] or CALL["voice"])
+    note = lambda text: events.put(("beside", lambda box: box.voice_hud(text)))
+    off = lambda: voice_cancel.is_set() or auto_stop.is_set() or mic_test_off()
+    heard, got, new = 0, 0, []
+    voice_cancel.clear()
+    auto_stop.clear()  # (still set from the last thing that was stopped; nothing is running now)
+    mic_busy.set()
+    try:
+        def wait_while(talking, limit):
+            end = time.time() + limit
+            while ace_talking() == talking and time.time() < end and not off():
+                time.sleep(0.05)
+        time.sleep(0.15)  # the wake listener lets go of the microphone first
+        wait_while(True, 8)
+        note(lead + ask)
+        if aloud:
+            speak(lead + ask)
+            wait_while(False, 4)
+            wait_while(True, 20)
+        for turn in range(2):  # (all of it in one recording: whoever says it three times in a row is not kept waiting in between)
+            if heard or off():
+                break
+            note(f"Say \"{name}\" three times" + (", a little louder" if turn else "") + ".")
+            path = record_voice(limit=14, patience=7, need_speech=True, pause=1.8, name="sa_name", stopped=off)
+            if path is None or off():
+                continue
+            note("Learning it...")
+            hint, full = own_hint(), hearing_hint()
+            for piece in own_pieces(path):
+                looks = []
+                for how in ({"audio_ctx": NAME_LOOK, "prompt": hint}, {"prompt": full}):  # the quick look, and the one that writes it all out
+                    try:
+                        looks.append(fix_words(ear_ask(piece.read_bytes(), wait=15, **how)))
+                    except Exception:
+                        log_error("learning the name: a look")
+                if looks and not off():
+                    heard += 1
+                    got += bool(own_find(looks[0], loose=True))
+                    new += [own_spelling(said) for said in looks if not own_find(said, loose=True) and own_spelling(said)]
+        if off():
+            return f"Okay, I stopped. You can still call me {name}."
+        options["own_spelled"] = list(dict.fromkeys([*new, *(options["own_spelled"] or [])]))[:6]
+        save_settings()
+        also = " \"Ace\" still works too." if own_ace() and lead else ""
+        if not heard:
+            return f"{lead}I didn't hear you say it, so I go by how it's spelled. Say \"learn how I say your name\" to try again."
+        if got >= heard:
+            return f"Got it. Say \"{name}\" and keep talking, no need to wait.{also}"
+        if got or new:
+            return f"Got it. I mixed it up with something else now and then, and I know how you say it now.{also}"
+        return "That came out as something else each time, so I'd miss it a lot. A longer name works better." + (
+            " You can still call me Ace." if own_ace() else "")
+    except Exception as problem:
+        log_error("learning the name")
+        return lead + (str(problem) if isinstance(problem, RuntimeError) else "I couldn't listen just now. " + MIC_HELP)
+    finally:
+        for file in DATA_DIR.glob("sa_name*.wav"):  # what was said is not kept
+            try:
+                file.unlink()
+            except OSError:
+                pass
+        MIC_TEST["on"] = False
+        if CALL["on"]:
+            CALL["active"] = time.time()
+        mic_busy.clear()
+        events.put(("beside", lambda box: box.listening or box.voice_hud()))
+
+
+OWN_SET = re.compile(
+    r"(?:(?:from now on|okay|so|and|but) )*(?:(?P<want>i (?:want to|wanna|would like to) (?:call|name) you|id like to (?:call|name) you)"
+    r"|(?P<may>(?:i (?:will|am going to)|im (?:going to|gonna)|let me|can i|ill) (?:call|name) you|your name is)"
+    r"|your (?:new name is(?: now)?|name is now)|(?:call|name|rename) yourself(?: to)?|(?:change|set) your name to) "
+    r"(?P<name>(?!(?:an?|the) )[a-z]+(?: [a-z]+)??)(?: (?:from now on|now|instead|okay|again))*")
+OWN_BACK = re.compile(r"(?:change your name back(?: to ace)?|go back to (?:being |the name )?ace|(?:forget|drop) (?:your|the) (?:new |other )name|go by ace(?: again)?)")
+OWN_ASK = re.compile(r"(?:so )?(?:whats|what is) your name(?: again| now)?|what do i call you|what(?: other)? names? do you (?:listen|answer) to")
+OWN_LEARN = re.compile(r"(?:learn|practi[cs]e) (?:how i say )?your name(?: again)?|learn how i say (?:your name|it)(?: again)?")
+OWN_ONLY = re.compile(r"(?:stop|dont|do not) (?:answer|listen|answering|listening|react|reacting)(?: to)?(?: the name)? ace(?: anymore)?|only (?:answer|listen) to (?P<name>[a-z]+(?: [a-z]+)?)")
+OWN_ALSO = re.compile(r"(?:answer|listen) to (?:the name )?ace (?:too|again|as well)(?: too)?")
+
+
+def own_command(words, said=""):
+    """"Call yourself Jarvis", "what's your name", "only listen to Jarvis", "go back to Ace". Returns what to say back, or None."""
+    name = own_name()
+    if OWN_ASK.fullmatch(words):
+        return (f"{name}." + (" Ace works too." if own_ace() else "")) if name else "Ace. If you'd like another name, say: call yourself Jarvis."
+    if OWN_LEARN.fullmatch(words):
+        return own_learn()
+    only, chosen = OWN_ONLY.fullmatch(words), OWN_SET.fullmatch(words)
+    if only or OWN_ALSO.fullmatch(words):
+        if only and only["name"] and only["name"] not in ("ace", name.lower()):
+            return None
+        if not name:
+            return "Ace is the only name I have. To give me another one, say: call yourself Jarvis."
+        if only and only["name"] == "ace":
+            return own_set("Ace")
+        options["own_also"] = not only
+        save_settings()
+        set_wake(options["wake"])
+        return f"Okay, from now on I only listen to {name}." if only else f"Okay, {name} or Ace, both work."
+    if OWN_BACK.fullmatch(words):
+        return own_set("Ace")
+    if not chosen:
+        return None
+    spelled = re.search(r"(?<!,)\s" + chosen["name"].replace(" ", r"\W+") + r"\b", said, re.I)  # the way they wrote it
+    written = spelled.group(0).strip() if spelled else chosen["name"]
+    if (chosen["want"] or chosen["may"]) and chosen["name"] != "ace":
+        # "I'll call you soon", "can I call you Monday" and "your name is wrong" are not about its name.
+        if (not spelled or not written[:1].isupper() or own_fault(written) or any(word in OWN_EVERYDAY for word in chosen["name"].split())):
+            return None
+        if chosen["may"] and not re.search(r"from now on|\bname is .* now\W*$", said, re.I):
+            return f"If you want that to be my name, say: call yourself {written}."
+    return own_set(written)
+
+
 # The name, misspelled, at the start of a longer sentence.
 WAKE_SLIP = re.compile(r"\W*(?:(?:hey|hi|yo)\W+\w|(?:ice|eights?|eighth|8|8th|peace|piece|pays|pace|haste|hayes|hays|eastern?|yoast)\b)", re.I)
 
@@ -5604,7 +5934,7 @@ def request_in(said, quick, path):
     name alone), or None when nobody said the name."""
     if quick != "Ace." and wake_heard(quick) is None:
         return None
-    if not WAKE_SLIP.match(said) and wake_heard(quick_words(path, NAME_HINT_2)) is None:
+    if not WAKE_SLIP.match(said) and wake_heard(name_words(path, again=True)) is None:
         return None  # a second look does not find it either
     return (wake_heard(quick) or after_name(said)) if wav_seconds(path) < 2.9 else after_name(said)
 
@@ -5624,7 +5954,7 @@ def woke_it(path, ended):
 def still_named(path):
     """The early look had the name, and writing the whole sentence out does not. Does a second look find it?"""
     try:
-        return wake_heard(quick_words(path, NAME_HINT_2)) is not None
+        return wake_heard(name_words(path, again=True)) is not None
     except Exception:
         return True
 
@@ -5702,7 +6032,8 @@ GOOD_THANKS = re.compile(r"(?:(?:no|nope|nah) (?:thanks|thank you)|(?:(?:no|nope
 
 def to_ace(said):
     """Is its name in these words, at the start or at the end?"""
-    return wake_heard(said) is not None or bool(re.search(r"\b(?:ace)\W*$", said, re.I))
+    return wake_heard(said) is not None or bool(re.search(r"\b(?:ace)\W*$", said, re.I)) or bool(
+        own_name() and re.search(rf",\s*{own_name()}\W*$", said, re.I))
 
 
 def goodbye(box, words):
@@ -5992,6 +6323,7 @@ def ear_mind(pieces, over):
                     said = "stop"  # one short word over Ace's voice
             elif len(said.split()) > 2 and began_at < ECHO["until"] + 0.8 and own_voice(said):
                 said = ""  # (what they begin to say after it has finished is theirs, also when Ace said the same words)
+            as_said, said = wake.get("said") or said if said == quick else said, own_heard(said, loose=not CALL["on"] or woke is not None) if not DICTATING["on"] else said
             plain = " ".join(re.sub(r"[^a-z0-9 ]", " ", said.lower()).split())
             plain = plain_words(said) if talk_foreign() else plain
             if CALL["on"] and to_ace(said):
@@ -6003,7 +6335,7 @@ def ear_mind(pieces, over):
                 if opener and CALL["on"]:
                     VOICE["now"] = None  # nothing was said into the key: whoever speaks first
             elif not CALL["on"]:
-                wake["heard"] = said[:60]
+                wake["heard"] = as_said[:60]
                 request = wake_heard(said)
                 if request is None:
                     try:
@@ -7683,7 +8015,7 @@ def job_ears():
                 if ear["barge"] and own_voice(said):
                     false_alarm()
                     continue
-                said = said_in_job(without_echo(said) if ear["barge"] else said)
+                said = said_in_job(own_heard(without_echo(said) if ear["barge"] else said))
                 if said:
                     events.put(("job_said", said))
                 failures = 0
@@ -7803,13 +8135,15 @@ def set_wake(on):
         threading.Thread(target=wake_loop, args=(wake["stop"],), daemon=True).start()
         if options["wake_ears"] == "whisper":
             return
+    own, called = own_name().lower(), ["ace", "hey ace", "okay ace", "yo ace", "hi ace"] if own_ace() else []  # (only letters: see own_name)
+    called += [own, *(f"{hey} {own}" for hey in ("hey", "okay", "yo", "hi"))] if own else []
     script = (
         "$ErrorActionPreference = 'Stop'; "
         "try { "
         "Add-Type -AssemblyName System.Speech; "
         "$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
         "$c = New-Object System.Speech.Recognition.Choices; "
-        "foreach ($w in 'ace','hey ace','okay ace','yo ace','hi ace') { $c.Add($w) }; "
+        "foreach ($w in " + ",".join(f"'{one}'" for one in called) + ") { $c.Add($w) }; "
         "$g = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder($c))); "
         "$g.Name = 'wake'; $r.LoadGrammar($g); "
         "$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "  # so other talk is not forced to fit
@@ -7820,9 +8154,10 @@ def set_wake(on):
         "$x = $r.Recognize([TimeSpan]::FromSeconds(6)); "
         "if (-not $x) { continue }; "
         "$t = $x.Text; $k = $x.Confidence; $n = ''; if ($x.Grammar) { $n = $x.Grammar.Name }; "
-        "$hit = ($n -eq 'wake' -and $k -ge 0.45) -or "
+        "$hit = ($n -eq 'wake' -and $k -ge 0.45)" + (" -or "
         "($t -match '^\\W*(hey|hi|okay|ok|yo|a)\\W+(ace|ase|aces|ice|ays|as|a s|eighth|eights)\\W*$' -and $k -ge 0.25) -or "
-        "($t -match '^\\W*ace\\W*$' -and $k -ge 0.55); "
+        "($t -match '^\\W*ace\\W*$' -and $k -ge 0.55)" if own_ace() else "") + (
+        f" -or ($t -match '^\\W*((hey|hi|okay|ok|yo|a)\\W+)?{own}\\W*$' -and $k -ge 0.4)" if own else "") + "; "
         "[Console]::Out.WriteLine('HEARD|' + $t + '|' + [math]::Round($k, 2)); "
         "if ($hit) { [Console]::Out.WriteLine('WAKE') }; "
         "[Console]::Out.Flush() } "
@@ -9143,7 +9478,9 @@ def reminder_command(text):
 
 STOP_WORDS = re.compile(r"(stop|stop it|stop that|stop now|cancel|cancel that|cancel it|never ?mind|abort|quit that|halt)")
 
-WHATS_NEW = ("New in 5.73: when Gemini has to step in for Claude, a small line under the reply says so and why, in the chat, in calls and after "
+WHATS_NEW = ("New in 5.74: you can give Ace a name of your own. Say \"call yourself Jarvis\", say the name three times, and from then on "
+             "\"Jarvis, open Spotify\" works. A longer name is heard far better than Ace, and Ace still works too. \"Go back to Ace\" undoes "
+             "it. It's in Settings, Voice, as well. And from 5.73: when Gemini has to step in for Claude, a small line under the reply says so and why, in the chat, in calls and after "
              "jobs. You can also ask \"who answered that\" or \"why did Gemini answer\". And from 5.72: in a call, Ace leaves alone what you "
              "plainly say to somebody else in the room. The call window then shows \"Not for me, skipping\", and after three of those in a row it "
              "hangs up. If it skips something you meant for it, say it again or say \"I was talking to you\". \"That's all\" or \"no thanks\" "
@@ -10312,7 +10649,7 @@ FIND_ALSO = {
     "microphone": ["mic", "heard by", "speech model", "only listens"],
     "voice": ["voice", "speak", "speech", "talk", "heard"],
     "talk": ["talk", "voice", "speak"], "talking": ["talk", "voice", "speak"], "hearing": ["heard", "speech", "microphone", "listen"],
-    "sound": ["sound", "aloud", "speaking"], "phone": ["phone"], "mobile": ["phone"], "iphone": ["phone"],
+    "sound": ["sound", "aloud", "speaking"], "name": ["name", "signed"], "jarvis": ["its name"], "rename": ["its name"], "phone": ["phone"], "mobile": ["phone"], "iphone": ["phone"],
     "dark": FIND_LOOK, "light": FIND_LOOK, "colour": FIND_LOOK, "color": FIND_LOOK, "theme": FIND_LOOK,
     "appearance": FIND_LOOK, "hotkey": ["hotkey"], "hotkeys": ["hotkey"], "shortcut": ["=hotkeys", "shortcut"],
     "shortcuts": ["=hotkeys", "shortcut"], "keyboard": ["=hotkeys", "keyboard"], "television": ["tv"], "tv": ["tv"],
@@ -10516,7 +10853,7 @@ SAYINGS = [
     ("Keeping track", "", "what are you watching"),
     ("With your phone", "phone", "what did I miss"), ("With your phone", "phone", "send my essay to my phone"),
     ("Carry on", "reading", "carry on reading"), ("Carry on", "reading", "go back a bit"),
-    ("Everyday", "", "use Jenny's voice"), ("Everyday", "", "talk slower"), ("Everyday", "", "speak Spanish"),
+    ("Everyday", "", "use Jenny's voice"), ("Everyday", "", "talk slower"), ("Everyday", "", "speak Spanish"), ("Everyday", "", "call yourself Jarvis"),
     ("Carry on", "cards", "study my cards"), ("Carry on", "cards", "how many cards are due"),
     ("Carry on", "", "carry on with that"), ("Everyday", "", "remind me on Friday at 5 to hand in the essay"),
     ("This PC", "", "when the download finishes, open Steam"),
@@ -13720,12 +14057,12 @@ def self_check():
         note_error("the self check", f"{type(problem).__name__}: {problem}")
         lines.append("Microphone: NOT working. " + MIC_HELP)
     trouble_now = wake_trouble()
-    lines.append("Listening for \"Ace\": off. Settings, Voice, Wake word turns it on." if not options["wake"] else
-                 "Listening for \"Ace\": NO, Safe mode is on. Settings, Startup turns it off." if options["safe"] else
-                 "Listening for \"Ace\": NO, " + (re.sub(r"^\w*(Error|Exception|Interrupt|Timeout|Empty)$", "the microphone listener stopped",
+    lines.append(f"Listening for {own_names()}: off. Settings, Voice, Wake word turns it on." if not options["wake"] else
+                 f"Listening for {own_names()}: NO, Safe mode is on. Settings, Startup turns it off." if options["safe"] else
+                 f"Listening for {own_names()}: NO, " + (re.sub(r"^\w*(Error|Exception|Interrupt|Timeout|Empty)$", "the microphone listener stopped",
                                                          trouble_now).rstrip(". ") + ". Check that your mic is plugged in, then turn "
                                                  "Wake word off and on again in Settings, Voice.") if trouble_now else
-                 "Listening for \"Ace\": yes." + (f" The last thing it heard was \"{wake['heard']}\"." if wake["heard"] else ""))
+                 f"Listening for {own_names()}: yes." + (f" The last thing it heard was \"{wake['heard']}\"." if wake["heard"] else ""))
     lines.append("Speech to text on this PC: installed." if speech_ready() else
                  "Speech to text on this PC: not downloaded yet (it downloads the first time you talk).")
     try:
@@ -13923,8 +14260,9 @@ def save_facts(facts):
 def facts_text():
     """The remembered facts as lines for a prompt ("" when there are none)."""
     facts = [] if guest_on() else load_facts()
-    return ("About the user (they asked you to remember these; use them when they help, and to fill in forms):\n"
-            + "\n".join(f"- {fact}" for fact in facts) + "\n") if facts else ""
+    called = f"The user calls you {own_name()}: that is your name here, and the app itself is called Ace.\n" if own_name() else ""
+    return called + (("About the user (they asked you to remember these; use them when they help, and to fill in forms):\n"
+            + "\n".join(f"- {fact}" for fact in facts) + "\n") if facts else "")
 
 
 def said_tail(said, lead, fallback):
@@ -17038,7 +17376,7 @@ def quick_command(said):
     hunted = hunt_inside(words)  # "find the lease with the pet rule"
     if hunted:
         return hunted
-    told = receipt_command(words) or word_command(words, said) or site_command(words, said) or missed_command(words) or instant_answer(said)
+    told = receipt_command(words) or own_command(words, said) or word_command(words, said) or site_command(words, said) or missed_command(words) or instant_answer(said)
     if told:
         return told
     if re.fullmatch(r"(forget|learn|relearn) my voice( again)?|(this is|its) a new voice", words):
@@ -27449,7 +27787,7 @@ def phone_session(device):
             link.note(t="note", text="Restarting Ace on your PC. It'll be back in about 20 seconds.")
             threading.Timer(0.8, restart_now, args=("I restarted, because you asked me to on your phone.",)).start()
         elif kind == "text":
-            events.put(("phone_said", str(what.get("text") or "").strip()[:4000]))
+            events.put(("phone_said", own_typed(str(what.get("text") or "").strip()[:4000])))
         elif kind == "answer":
             events.put(("phone_answer", bool(what.get("yes"))))
         elif kind == "stop":  # done right here, so that it works when the window stands still
@@ -27621,7 +27959,7 @@ def phone_heard(words):
     plain = plain_words(words) if talk_foreign() else plain
     if plain and plain not in CALL_NOISE and PORTAL["inside"]:
         portal_tell(t="you", text=words)
-        events.put(("phone_said", (words, True)))
+        events.put(("phone_said", (own_heard(words), True)))
     else:
         portal_tell(t="nothing")
 
@@ -28634,6 +28972,7 @@ class AnswerBox:
     SETUP_WIDTH, SETUP_HEIGHT = 460, 396
     CHAT_WIDTH, CHAT_HEIGHT = 540, 620
     LIST_WIDTH = 220  # the chat window's list of chats, when open
+    dictating = property(lambda self: DICTATING["on"], lambda self, on: DICTATING.update(on=bool(on)))
 
     def __init__(self):
         self.root = tk.Tk()
@@ -29947,7 +30286,7 @@ class AnswerBox:
             self.voice_hud(words if failed else "Didn't catch that. Try again?")
             self.root.after(9000 if failed else 2500, lambda: self.listening or self.voice_hud())
             return
-        words = nameless(words)
+        typed, words = words, nameless(own_heard(words))
         if guest_takes(self, words, "voice"):
             return
         if READBACK["words"] and self.answer_back(words):
@@ -29961,8 +30300,10 @@ class AnswerBox:
                 self.voice_hud("Dictation off.")
                 self.root.after(2000, lambda: self.listening or self.voice_hud())
                 return
-            self.voice_hud("Typed: " + words[:80])
-            threading.Thread(target=dictate_out, args=(words, self.last_outside), daemon=True).start()
+            # "Max, bring the form" is typed whole, also when that is what Ace is called, and so is "Ace Hardware opens at nine".
+            typed = typed if own_find(typed) or re.match(r"\s*ace\s+\w", typed, re.I) else words
+            self.voice_hud("Typed: " + typed[:80])
+            threading.Thread(target=dictate_out, args=(typed, self.last_outside), daemon=True).start()
             self.root.after(900, lambda: self.dictating and not self.listening and self.start_listening(follow=True))
             return
         self.voice_hud("You said: " + words)
@@ -30412,7 +30753,7 @@ class AnswerBox:
         if call != CALL["id"] or not CALL["on"] or not getattr(self, "call_panel", None):
             return
         meant = ROOM["first"] or CALL["named"] >= CALL["turns"] > 0 or nameless(words) != words
-        words = nameless(words)
+        typed, words = words, nameless(own_heard(words))
         control = call_control(words)
         if CALL["muted"] and re.search(r"mute\b", words.lower()) and len(words.split()) <= 5:
             control = "unmute"  # "unmute" is often written down as "a mute"; muted already, it can mean only this
@@ -30428,6 +30769,8 @@ class AnswerBox:
                 self.call_note = "Okay."
                 return
             return self.end_call("Okay. Say my name when you need me.")
+        if self.dictating and not auto_running and not self.chat_waiting and not busy.is_set():
+            return self.heard(typed)
         if ROOM["skipped"] and time.time() - ROOM["skipped"][-1][1] < 60 and MEANT_YOU.fullmatch(say_plain(words)):
             words, meant = ROOM["skipped"].pop()[0], True
         elif meant or said_twice(words):
@@ -31052,7 +31395,8 @@ class AnswerBox:
         """Enter in the chat box: an answer to a question, an extra instruction for the running job, or a new job.
         passed: words that looked like a quick command but were not, sent on as an ordinary request."""
         global task_reply
-        text = passed or queued or self.chat_entry.get().strip()
+        typed = self.chat_entry.get().strip()
+        text = passed or queued or (typed if self.chat_waiting else own_typed(typed))  # ("Max, Sarah and Tom" can be an answer)
         if not text or text == self.CHAT_HINT:
             return
         if not passed:
@@ -32618,8 +32962,26 @@ class AnswerBox:
         row("Wake word", on(options["wake"]),
             change(lambda: (options.__setitem__("wake", not options["wake"]), set_wake(options["wake"]))),
             shade(options["wake"]),
-            hint="Say \"Ace\", \"hey Ace\" or \"yo Ace\" and keep talking, no need to wait. The microphone stays on for this; "
+            hint="Say " + (f'"{own_name()}" or "hey {own_name()}"' if own_name() else "\"Ace\", \"hey Ace\" or \"yo Ace\"") + " and keep talking, no need to wait. The microphone stays on for this; "
                  "the listening for the name happens on this PC only." + wake_hint())
+
+        def edit_name():
+            typed = simpledialog.askstring("Ace", "What do you want to call me? A longer name is easier to hear than Ace.\n"
+                                           "Leave it empty to go back to Ace.", initialvalue=own_name(), parent=self.root)
+            if typed is not None and " ".join(typed.split()).lower() != own_name().lower():
+                def take():
+                    told = own_set(typed)
+                    events.put(("beside", lambda box: (box.voice_hud(told), box.build_settings())))
+                    speak(told)
+                threading.Thread(target=take, daemon=True).start()
+        row("Its name", own_name() or "Ace", change(edit_name), shade(bool(own_name())),
+            hint="Call it something else, like Jarvis, and that wakes it too. Two syllables or more are heard best. You can also say "
+                 "\"call yourself Jarvis\", and \"go back to Ace\" when you've had enough of it.")
+        if own_name():
+            row("Answers to Ace too", on(options["own_also"]), change(lambda: (
+                options.__setitem__("own_also", not options["own_also"]), set_wake(options["wake"]))), shade(options["own_also"]),
+                hint=f"Off: only {own_name()} wakes it, so it wakes up by accident less often.")
+
         def flip_wake_ears():
             order = ["both", "whisper", "windows"]
             now = options["wake_ears"] if options["wake_ears"] in order else "windows"

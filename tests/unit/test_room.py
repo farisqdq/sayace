@@ -8,7 +8,7 @@ def check(name, good, extra=""): ok.append(bool(good)); print(("PASS " if good e
 
 clock = {"t": 1_000_000.0}
 events, said = queue.Queue(), {"make": None}
-ns = load(["SKIPPED", "ROOM", "ROOM_NOTE", "MEANT_YOU", "GOODBYE", "GOOD_THANKS", "to_ace", "goodbye", "said_twice", "room_sure", "room_doubt", "room_check", "say_plain", "ASKED_THEM", "THINK_AGAIN",
+ns = load(["SKIPPED", "ROOM", "ROOM_NOTE", "MEANT_YOU", "GOODBYE", "GOOD_THANKS", "own_name", "to_ace", "goodbye", "said_twice", "room_sure", "room_doubt", "room_check", "say_plain", "ASKED_THEM", "THINK_AGAIN",
            "wake_heard", "WAKE_SAID", "WAKE_LOOSE", "WAKE_SLIP", "ASKS"],
           {"collections": collections, "queue": queue, "threading": threading, "events": events, "options": {"room": True, "local_model": ""}, "log_error": lambda *a: said.update(error=a), "auto_running": False,
            "busy": types.SimpleNamespace(is_set=lambda: False), "QUIZ": {"on": False}, "READING": {"on": False}, "BOARD": {"win": None}, "READBACK": {"words": ""}, "ECHO": {"asked": False}, "provider": "claude",

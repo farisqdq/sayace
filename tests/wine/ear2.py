@@ -202,7 +202,46 @@ def drive_ahead():
     except Exception:
         import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
     print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
-drive = drive_ahead if os.environ.get("E_AHEAD") else drive_key if os.environ.get("E_KEY") else drive_flow if os.environ.get("E_FLOW") else drive_name
+def drive_own():
+    """A name of their own (E_OWN=1): it wakes Ace, Ace still does beside it, and the three samples are learned. (5.74)"""
+    try:
+        box = first_box(); root = box.root; o["voice_reply"] = False; o["calls"] = True; o["wake"] = True; o["safe"] = False; o["wake_ears"] = "whisper"; o["quiet_until"] = 0; o["pause"] = 1.5
+        lines = {k: say(k) for k in ("Hey Jarvis, what is seven times eight?", "Jarvis.", "Hey Jarvis.", "Hey Ace.", "What is the capital of France?", "I left my keys on the table.")}
+        got, told = [], []; box.heard = lambda w, failed=False: got.append(w)
+        def wait(f, sec):
+            e = time.time() + sec
+            while time.time() < e and not f(): time.sleep(0.05)
+            return bool(f())
+        ns["set_wake"](True); time.sleep(4.0)
+        three = lines["Jarvis."] + array.array("h", [0] * 7000) + lines["Hey Jarvis."] + array.array("h", [0] * 7000) + lines["Jarvis."]
+        record, t0 = ns["record_voice"], time.time()
+        def listen(*a, **how):
+            if how.get("name") == "sa_name": print("      listens for the name after %.1f s" % (time.time() - t0), flush=True); threading.Timer(1.6, mic.play, (three,)).start()
+            return record(*a, **how)
+        ns["record_voice"] = listen
+        threading.Thread(target=lambda: told.append(ns["own_command"]("call yourself jarvis", "Call yourself Jarvis")), daemon=True).start()
+        check("it asks for the name three times", wait(lambda: ns["MIC_TEST"]["on"], 5))
+        wait(lambda: told, 60); check("  and has learned it", told and "Got it" in told[0] and o["own_name"] == "Jarvis", (told, o["own_spelled"])); print("     ", told, o["own_spelled"], flush=True)
+        check("  nothing of it is kept", not list(ns["DATA_DIR"].glob("sa_name*"))); time.sleep(3)
+        for name in ("Jarvis.", "Hey Jarvis.", "Hey Ace."):
+            end = mic.play(lines[name]); hit = wait(lambda: CALL["on"], 11)
+            check("%s opens a call" % name, hit); print("      after %.1f s" % (time.time() - end), flush=True)
+            if hit and name != "Hey Ace.":
+                time.sleep(1.0); got[:] = []; mic.play(lines["What is the capital of France?"]); wait(lambda: got, 14)
+                check("   and the question after it arrives", any("capital" in w.lower() for w in got), got)
+            root.after(0, box.end_call); time.sleep(2.0); CALL.update(on=False)
+        got[:] = []; mic.play(lines["Hey Jarvis, what is seven times eight?"]); wait(lambda: got, 14)
+        check("name and question in one breath", any("7" in w or "seven" in w.lower() for w in got) and not any("jarvis" in w.lower() for w in got), got)
+        root.after(0, box.end_call); time.sleep(2.0); CALL.update(on=False); got[:] = []
+        mic.play(lines["I left my keys on the table."]); check("plain talk doesn't", not wait(lambda: CALL["on"] or got, 6), got)
+        ns["own_command"]("only listen to jarvis"); time.sleep(3)
+        mic.play(lines["Hey Ace."]); check("only Jarvis: Ace doesn't", not wait(lambda: CALL["on"] or got, 6), got)
+        mic.play(lines["Hey Jarvis."]); check("  and Jarvis does", wait(lambda: CALL["on"], 11))
+    except Exception:
+        import traceback; print("FAIL driver", traceback.format_exc(), flush=True)
+    finally:
+        o.update(own_name="", own_spelled=[], own_also=True); ns["save_settings"](); print("%d/%d END" % (sum(ok), len(ok)), flush=True); os._exit(0)
+drive = drive_own if os.environ.get("E_OWN") else drive_ahead if os.environ.get("E_AHEAD") else drive_key if os.environ.get("E_KEY") else drive_flow if os.environ.get("E_FLOW") else drive_name
 Box = ns["AnswerBox"]; ns["box_ref"] = []
 orig = Box.__init__
 def init(self, *a, **k): orig(self, *a, **k); ns["box_ref"].append(self)

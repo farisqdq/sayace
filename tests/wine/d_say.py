@@ -107,7 +107,7 @@ def drive():
                   "read this file to me": "Reading ", "close the file": "Closed", "send my essay to my phone": "sending essay",
                   "carry on reading": "Carrying on", "go back a bit": "Going back", "how many cards are due": "due today",
                   "snooze": "remind you again", "snooze for an hour": "1 hour", "remind me again in 5 minutes": "5 minutes",
-                  "carry on with that": "Carrying on with \"hand in the lab\"", "remind me on Friday at 5 to hand in the essay": "remind you on friday at 5:00 PM",
+                  "carry on with that": "Carrying on with \"hand in the lab\"", "remind me on Friday at 5 to hand in the essay": "today" if time.strftime("%w%H") < "517" and time.strftime("%w") == "5" else "remind you on friday at 5:00 PM",
                   "when the download finishes, open Steam": "when the download is done: open Steam", "never look at this app": "won't look at Notes",
                   "never look at chase.com": "won't look at chase.com", "what do you never look at": "I never look at: chase.com"}
         ns["private_in_front"] = lambda wanted: "Okay, I won't look at Notes."
@@ -116,7 +116,7 @@ def drive():
             now = time.time() + 2
             ns["job_write"]({"task": "hand in the lab", "context": "", "began": now - 60, "at": now, "why": "closed", "plan": [], "done": 0,
                              "memory": [], "steps": ["opened the page"], "made": [], "number": 1, "doing": None})
-        expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "use Opus": "Opus from here on", "who answered that": "did.",
+        expect.update({"use Jenny's voice": "how I sound", "talk slower": "slower", "speak Spanish": "español", "call yourself Jarvis": "I'm Jarvis now", "use Opus": "Opus from here on", "who answered that": "did.",
                        "find the chat about the essay": "from ", "what's on my calendar today": "Checking your calendar",
                        "walk me through this": "any steps there", "find my essay about history": "couldn't find a file", "look it up": "heck", "what am I holding": "camera", "brainstorm ideas for a party": "Let me think", "check my essay against the rubric": "Let me look at your screen",
                        "help me plan my essay": "What's the essay about?", "test my microphone": "mic ok"})
@@ -141,6 +141,7 @@ def drive():
                 if phrase == "carry on with that": cut_off()
                 r = q(phrase); want = expect.get(phrase)
                 check("understood: " + phrase, r is not None and want is not None and want.lower() in str(r).lower(), r)
+                if phrase == "call yourself Jarvis": q("go back to Ace")
                 o["quiet_until"] = 0; ns["reading_hush"](); ns["QUIZ"]["on"] = False; o.update(talk_language="en", talk_model="haiku", voice_name="alan", voice_speed="fast")
         time.sleep(1); wait(lambda: any("Stopped" in str(i.get("text")) for i in box.chat_log) or box.chat_log and not ns["auto_running"] and time.time() - began > 45, 50)  # (the job that "carry on with that" began is over)
         ui(box.close_settings); o["used_says"] = []; o["reminders"] = []; o["notes"] = []; q("stop watching"); o["never_look"] = []; ns["save_settings"]()

@@ -10,7 +10,7 @@ store, now = {"rec": []}, {"t": 1_000_000.0}
 Clock = __import__("types").SimpleNamespace(time=lambda: now["t"], strftime=time.strftime, localtime=time.localtime)
 opts = {"guest": False}
 ns = load(["GUEST_ON", "GUEST_OFF", "GUEST_DO", "GUEST_ONLY", "GUEST_LATER", "GUEST_REFUSED", "guest_on", "guest_may", "guest_note", "guest_pin_right", "pin_hash", "said_words", "time_words",
-           "facts_text", "recall_note_for", "guest_later", "guest_answer", "GUEST", "GUEST_FILE", "GUEST_WAITS", "GUEST_LOCK"],
+           "own_name", "facts_text", "recall_note_for", "guest_later", "guest_answer", "GUEST", "GUEST_FILE", "GUEST_WAITS", "GUEST_LOCK"],
           {"collections": collections, "options": opts, "hashlib": hashlib, "hmac": hmac, "PHONE_ASIDE": "\n(aside", "DATA_DIR": __import__("pathlib").Path("."), "log_error": lambda *a: None,
            "kept_load": lambda path, what: [dict(one) for one in store["rec"]], "kept_save": lambda path, items: store.update(rec=[dict(one) for one in items]),
            "load_facts": lambda: ["My dog is called Quillon"], "recall": lambda words, context: (["an earlier chat"], True)})
