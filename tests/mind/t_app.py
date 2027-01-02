@@ -112,12 +112,12 @@ def drive():
         # ---- connected apps, with a pretend Gmail and Calendar
         G, C = "mcp__claude_ai_Gmail__", "mcp__claude_ai_Google_Calendar__"
         ALL = [G + "search_threads", G + "get_thread", G + "send_message", G + "create_draft", C + "list_events", C + "create_event", C + "delete_event"]
-        world = {"runs": [], "sent": [], "plan": None, "read": None, "slow": 0, "limit": False}
+        world = {"runs": [], "sent": [], "plan": None, "read": None, "slow": 0, "limit": False, "got": "ok"}
         def lines(result, calls=(), error=False):
             out = [json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}, {"name": "claude.ai Google Calendar", "status": "connected"}], "tools": ALL})]
             for n, (name, args) in enumerate(calls):
                 out += [json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": str(n), "name": name, "input": args}]}}),
-                        json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": str(n), "content": "ok"}]}})]
+                        json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": str(n), "content": world["got"]}]}})]
             return "\n".join(out + [json.dumps({"type": "result", "result": result, "is_error": error})])
         def apps_claude(prompt, extra, timeout, halt):
             allowed = extra[extra.index("--allowedTools") + 1].split(",") if "--allowedTools" in extra else []
@@ -132,7 +132,7 @@ def drive():
             if prompt.startswith("Call the tool"):
                 name = prompt.split()[3]; args = json.loads(prompt.split("\n", 1)[1]); world["sent"].append((name, args)); return 0, lines("", [(name, args)]), ""
             if "plan exactly one action" in prompt: return 0, lines(world["plan"]), ""
-            return 0, lines(world["read"]), ""
+            return 0, lines(world["read"], [(G + "search_threads", {})] if world["got"] != "ok" else ()), ""
         ns["apps_claude"] = apps_claude
         ns["APPS"].update(known=False, at=0); ns["APPS_FILE"].unlink(missing_ok=True) if ns["APPS_FILE"].exists() else None
         ui(box.new_chat); spoken.clear()
@@ -165,6 +165,15 @@ def drive():
         check("Stop half way ends it", wait(lambda: ns["BACK"]["running"] == 0, 3) and has("Stopped."), (ns["BACK"], texts()[-3:])); print("   ended %.2f s after stop" % (time.time() - t), flush=True)
         time.sleep(1); check("and nothing more comes of it", box.chat_waiting != "confirm" and not world["sent"]); world["slow"] = 0
         ui(box.new_chat); world["limit"] = True; typed("do I have any new email"); check("the plan running out is said", wait(lambda: has("run out") or has("Claude is out"), 8), texts()[-3:]); wait(lambda: ns["BACK"]["running"] == 0, 5); world["limit"] = False; ns["LIMIT"].update(until=0, check=0, told=0)
+        # which emails need an answer, and a draft for one of them: typed, and in a call
+        world.update(got="From: Ben Carter <bcarter@rent.example>\nFrom: Ms. Park <park@school.example>", read=json.dumps({"waiting": [{"name": "Ben Carter", "address": "bcarter@rent.example", "subject": "Lease", "wants": "asks if Tuesday at 3 works", "by": "Monday"},
+            {"name": "Ms. Park", "address": "park@school.example", "subject": "Trip", "wants": "needs the slip", "by": ""}]}), plan=json.dumps({"action": {"tool": G + "create_draft", "args": {"to": "park@school.example", "subject": "Re: Trip", "body": "It is in the mail."}, "goes_to": ["park@school.example"], "will": "x"}}))
+        world["sent"].clear(); ui(box.new_chat); typed("which emails need an answer"); check("the emails that wait, numbered", wait(lambda: has("2. Ms. Park needs the slip."), 8) and has("Two need an answer"), texts()[-3:]); wait(lambda: ns["BACK"]["running"] == 0, 5)
+        typed("answer the second one saying it's in the mail"); check("a draft to the second one, and nothing sent", wait(lambda: has("Saved as a draft. Nothing was sent."), 8) and has("To: park@school.example\nSubject: Re: Trip\n\nIt is in the mail.") and [x[0] for x in world["sent"]] == [G + "create_draft"] and box.chat_waiting is None, (texts()[-3:], world["sent"])); wait(lambda: ns["BACK"]["running"] == 0, 5)
+        world["sent"].clear(); typed("answer the second one saying yes the slip is in the mail and it should be there by Friday at the latest"); check("a long one, typed, still goes to the list", wait(lambda: len(world["sent"]) == 1, 8), texts()[-3:]); wait(lambda: ns["BACK"]["running"] == 0, 5)
+        spoken.clear(); ui(box.new_chat); ui(lambda: box.start_call()); wait(lambda: ns["CALL"]["on"], 4); say("what needs an answer"); check("in a call: said out loud", wait(lambda: any(s.startswith("Two need an answer. First: Ben Carter asks if Tuesday at 3 works, by Monday. Second: Ms. Park needs the slip.") for s in spoken), 8), spoken[-3:]); wait(lambda: ns["BACK"]["running"] == 0, 5)
+        keep(); world["sent"].clear(); spoken.clear(); say("answer Ms Park"); check("in a call: a draft by name", wait(lambda: "Saved as a draft. Nothing was sent." in spoken and len(world["sent"]) == 1, 8), (spoken[-3:], world["sent"])); wait(lambda: ns["BACK"]["running"] == 0, 5); ui(box.end_call); world["got"] = "ok"
+        ns["APPS"]["owed"]["list"] = []; used.clear(); ui(box.new_chat); typed("answer the second one"); check("with no list: an ordinary question", wait(lambda: has("Answer to answer the second one"), 6), texts()[-3:])
         # not connected: today's way, and one line once
         jobs.clear(); tasks = []; real_start = box.start_task; box.start_task = lambda task, **k: tasks.append(task)
         ui(box.new_chat); typed("what did Ben say on Slack"); wait(lambda: tasks or has("Answer to what did Ben"), 6); wait(lambda: has("Connect Slack"), 3); check("not connected: the usual way, with one line", has("Connect Slack in Claude") and (tasks or has("Answer to what did Ben")), (tasks, texts(), o["apps_told"], ns["APPS"]["known"], ns["APPS"]["servers"], o["connected_apps"], box.chat_waiting, time.time() - ns["APPS"]["at"]))

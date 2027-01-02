@@ -28,6 +28,10 @@ at the same time, or more than three in all: the voice tests are timed, and a bu
 `unit/test_early.py` and `wine/t_early.sh PREFIX DISPLAY` are about a job that acts while Claude is still writing: a real form in Chromium, what never starts early,
 and what happens when the page changes, Claude breaks off or the user speaks in the middle.
 
+`mind/t_owed.py` is "which emails need an answer" and "answer the second one": plain Python with a pretend Gmail, and who a draft may go to.
+`REAL=1 python3 mind/t_owed.py` lets the real Claude Code read a made-up mailbox (`mind/t_mailbox.py`), with a mail in it that gives orders.
+`mind/t_app.py` is the same and the other connected apps in the whole app.
+
 `reports/` tests the problem reports. The first three need no Windows, only node, Playwright and Python; a stand-in keeps the
 reports in memory, so nothing reaches the real site.
 
